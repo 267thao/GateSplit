@@ -1,6 +1,7 @@
 use std::{
     ffi::{CString, c_char},
     mem::transmute,
+    net::SocketAddr,
     os::windows::ffi::OsStrExt,
     path::{Path, PathBuf},
     sync::Arc,
@@ -8,7 +9,7 @@ use std::{
 
 use windows::{
     Win32::{
-        Foundation::{ERROR_NO_DATA, FreeLibrary, HANDLE, HMODULE},
+        Foundation::{ERROR_HOST_UNREACHABLE, ERROR_NO_DATA, FreeLibrary, HANDLE, HMODULE},
         System::LibraryLoader::{
             GetProcAddress, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32,
             LoadLibraryExW,
@@ -151,8 +152,22 @@ unsafe impl Send for Device {}
 unsafe impl Sync for Device {}
 
 impl Device {
-    pub(crate) fn open() -> Result<Arc<Self>, String> {
-        Self::open_filter(FILTER)
+    pub(crate) fn open(udp_relay: Option<(SocketAddr, SocketAddr)>) -> Result<Arc<Self>, String> {
+        Self::open_filter(&Self::routing_filter(udp_relay))
+    }
+
+    pub(crate) fn routing_filter(udp_relay: Option<(SocketAddr, SocketAddr)>) -> String {
+        if let Some((SocketAddr::V4(local), SocketAddr::V4(remote))) = udp_relay {
+            // Route the tunnel socket outside its own WinDivert capture queue.
+            return format!(
+                "({FILTER}) and (!ip or !udp or ip.SrcAddr != {} or udp.SrcPort != {} or ip.DstAddr != {} or udp.DstPort != {})",
+                local.ip(),
+                local.port(),
+                remote.ip(),
+                remote.port(),
+            );
+        }
+        FILTER.into()
     }
 
     pub(crate) fn open_filter(filter: &str) -> Result<Arc<Self>, String> {
@@ -215,8 +230,17 @@ impl Device {
                 &packet.address,
             )
         };
-        if !ok.as_bool() || written as usize != packet.bytes.len() {
-            return Err(last_error("Reinject a WinDivert packet"));
+        if !ok.as_bool() {
+            let error = std::io::Error::last_os_error();
+            if error.raw_os_error() == Some(ERROR_HOST_UNREACHABLE.0 as i32) {
+                // WinDivert can reject an individual packet when its hop limit
+                // expires during reinjection. This does not invalidate the tunnel.
+                return Ok(());
+            }
+            return Err(format!("Reinject a WinDivert packet. {error}"));
+        }
+        if written as usize != packet.bytes.len() {
+            return Err("WinDivert reinjected an incomplete packet.".into());
         }
         Ok(())
     }

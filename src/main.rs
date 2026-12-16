@@ -3,7 +3,11 @@
 #[cfg(all(windows, test))]
 mod adapter;
 #[cfg(windows)]
+mod directory;
+#[cfg(windows)]
 mod divert;
+#[cfg(windows)]
+mod latency;
 #[cfg(any(windows, test))]
 mod legacy;
 #[cfg(windows)]
