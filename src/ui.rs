@@ -25,8 +25,8 @@ use windows::{
 };
 
 use crate::{
+    divert::Api,
     profile::{Mode, ProcessName, Profile, Settings},
-    routing::PolicyApi,
     vpn::{self, Session},
 };
 
@@ -262,7 +262,7 @@ impl State {
         self.connect =
             layout.control(button, "Connect", WS_TABSTOP, CONNECT, [454, 409, 110, 32])?;
         self.load();
-        self.availability = PolicyApi::load().err();
+        self.availability = Api::load().err();
         self.refresh();
         unsafe {
             SendMessageW(self.server, EM_SETLIMITTEXT, Some(WPARAM(300)), None);
@@ -373,7 +373,7 @@ impl State {
     fn refresh(&mut self) {
         self.connected = self.session.as_ref().is_some_and(Session::running);
         let status = match (self.connected, self.session.is_some()) {
-            (true, _) => "Tunnel connected. Per-process routing is unverified.",
+            (true, _) => "Connected. WinDivert process routing active.",
             (false, true) => "Tunnel stopped. Disconnect to clear routing rules.",
             (false, false) => self.availability.as_deref().unwrap_or("Disconnected"),
         };

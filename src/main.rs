@@ -1,15 +1,23 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
-#[cfg(windows)]
+#[cfg(all(windows, test))]
 mod adapter;
+#[cfg(windows)]
+mod divert;
 #[cfg(any(windows, test))]
 mod legacy;
+#[cfg(windows)]
+mod owners;
+#[cfg(windows)]
+mod packet;
 #[cfg(any(windows, test))]
 mod profile;
 #[cfg(any(windows, test))]
 mod relay;
-#[cfg(windows)]
+#[cfg(all(windows, test))]
 mod routing;
+#[cfg(windows)]
+mod steering;
 #[cfg(windows)]
 mod ui;
 #[cfg(windows)]
@@ -26,5 +34,5 @@ fn main() {
 
 #[cfg(not(windows))]
 fn main() {
-    eprintln!("GateSplit requires Windows 11.");
+    eprintln!("GateSplit requires Windows 10 or Windows 11.");
 }

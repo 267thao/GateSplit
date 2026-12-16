@@ -1,4 +1,7 @@
-use std::mem::{size_of, transmute};
+use std::{
+    mem::{size_of, transmute},
+    net::SocketAddrV4,
+};
 use windows::{
     Win32::{
         Foundation::{CloseHandle, FreeLibrary, HANDLE, HLOCAL, HMODULE, LocalFree},
@@ -365,6 +368,55 @@ fn interface_condition(luid: &u64, comparison: FWP_MATCH_TYPE) -> FWPM_FILTER_CO
             },
         },
     }
+}
+
+pub fn probe_policy(
+    api: &PolicyApi,
+    tunnel: u64,
+    process: &ProcessName,
+    destination: SocketAddrV4,
+) -> Outcome<Session> {
+    let target = route(Family::V4, Some(tunnel))
+        .ok_or("Windows did not install a usable IPv4 route on the tunnel interface.")?;
+    let session = Session::open()?;
+    let sublayer = session.sublayer()?;
+    let user = UserDescriptor::current()?;
+    let mut user_blob = user.blob();
+    let mut suffix = app_suffix(process);
+    let mut app_blob = FWP_BYTE_BLOB {
+        size: (suffix.len() * size_of::<u16>()) as u32,
+        data: suffix.as_mut_ptr().cast(),
+    };
+    let mut conditions = scoped_conditions(&mut user_blob).to_vec();
+    conditions.extend([
+        app_condition(&mut app_blob),
+        FWPM_FILTER_CONDITION0 {
+            fieldKey: FWPM_CONDITION_IP_REMOTE_ADDRESS,
+            matchType: FWP_MATCH_EQUAL,
+            conditionValue: FWP_CONDITION_VALUE0 {
+                r#type: FWP_UINT32,
+                Anonymous: FWP_CONDITION_VALUE0_0 {
+                    uint32: u32::from_be_bytes(destination.ip().octets()),
+                },
+            },
+        },
+        FWPM_FILTER_CONDITION0 {
+            fieldKey: FWPM_CONDITION_IP_REMOTE_PORT,
+            matchType: FWP_MATCH_EQUAL,
+            conditionValue: FWP_CONDITION_VALUE0 {
+                r#type: FWP_UINT16,
+                Anonymous: FWP_CONDITION_VALUE0_0 {
+                    uint16: destination.port(),
+                },
+            },
+        },
+    ]);
+    // Install the direct-route block first so a failed probe cannot leave the host.
+    conditions.push(interface_condition(&tunnel, FWP_MATCH_NOT_EQUAL));
+    session.filter(Family::V4, sublayer, FWP_ACTION_BLOCK, 40, &mut conditions)?;
+    conditions.pop();
+    session.policy(api, Family::V4, 30, target, &conditions)?;
+    Ok(session)
 }
 
 #[derive(Clone, Copy)]

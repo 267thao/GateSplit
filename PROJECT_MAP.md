@@ -10,27 +10,24 @@ flowchart LR
     UI["Rust desktop UI<br/>src/ui.rs"]
     Profile["Profile parsing<br/>src/profile.rs"]
     VPN["VPN session and protocol<br/>src/vpn.rs · src/relay.rs · src/wire.rs"]
-    Routing["Process routing policy<br/>src/routing.rs"]
-    Adapter["Virtual adapter lifecycle<br/>src/adapter.rs"]
-    Driver["Wintun virtual adapter"]
-    Windows["Windows Filtering Platform<br/>Windows routes and interfaces"]
+    Steering["Packet steering<br/>src/steering.rs"]
+    Driver["WinDivert packet capture and injection<br/>src/divert.rs"]
+    Owners["Windows socket ownership and process rules<br/>src/owners.rs"]
+    NAT["IPv4 flow translation<br/>src/packet.rs"]
     Peer["VPN relay"]
     Legacy["Legacy profile compatibility<br/>src/legacy.rs"]
 
     User --> UI
     UI --> Profile
-    UI --> Routing
     UI --> VPN
     Profile --> Legacy
     Profile --> VPN
     VPN --> Peer
-    VPN <--> Adapter
-    Adapter --> Driver
-    Routing --> Windows
-    Driver <--> Windows
-    Windows -->|Selected app packets| Adapter
-    Adapter -->|Tunnel packets| VPN
-    Windows -->|Bypassed app packets| Internet[Direct network]
+    Driver <-->|Capture and reinject| Steering
+    Steering --> Owners
+    Steering <-->|Selected packets| NAT
+    NAT <--> VPN
+    Driver -->|Direct traffic| Internet[Direct network]
 ```
 
 ## Source index
@@ -40,8 +37,9 @@ flowchart LR
 | Application entry and UI | `src/main.rs`, `src/ui.rs` | Start the app and provide profile, process-rule, and connection controls. |
 | Profiles | `src/profile.rs`, `src/legacy.rs` | Parse and validate relay profiles and supported legacy compatibility. |
 | VPN protocol | `src/vpn.rs`, `src/relay.rs`, `src/wire.rs` | Establish the encrypted session and exchange tunnel packets with the relay. |
-| Routing | `src/routing.rs` | Configure and remove process-based Windows routing policy. |
-| Virtual adapter | `src/adapter.rs` | Manage the Wintun interface and packet ring. |
+| Process steering | `src/steering.rs`, `src/owners.rs` | Resolve socket ownership and route packets by executable basename. |
+| Packet I/O | `src/divert.rs`, `src/packet.rs` | Capture and reinject packets with WinDivert; translate selected IPv4 flows. |
+| Historical probes | `src/routing.rs`, `src/adapter.rs` | Exercise the former WFP/Wintun design in test builds only. |
 | Platform notes | `_shared/windows-vpn.md` | Record Windows VPN and routing behavior relied on by the implementation. |
 | Development stages | `stages/` | Track product scope, implementation notes, and verification outcomes. |
 

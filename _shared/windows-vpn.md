@@ -1,13 +1,16 @@
 # Windows tunnel and routing reference
 
-GateSplit loads the official architecture-specific Wintun DLL alongside the
-app. Wintun provides the raw-IP adapter and packet ring. The Rust app handles
-the relay protocol and cryptography.
-[Wintun deployment and API](https://git.zx2c4.com/wintun/about/)
+GateSplit loads the official x64 WinDivert DLL from its executable directory.
+The signed WinDivert driver captures outbound non-loopback TCP and UDP
+packets. WinDivert's network layer does not supply a process ID, so GateSplit
+uses Windows IP Helper socket tables and checks the owning process's user
+and executable basename. It reinjects direct traffic unchanged apart from
+checksum calculation. It translates selected IPv4 flows to the VPN lease
+and restores the local tuple on authenticated replies. No virtual adapter
+is used on this production path.
+[WinDivert documentation](https://reqrypt.org/windivert-doc.html)
 
-Windows Filtering Platform selects the outbound interface using dynamic
-connection policies. GateSplit compares the complete executable basename
-against the filename suffix in the Windows application identifier. The routing
-API requires Windows 11 24H2 or newer.
+The former Wintun/WFP design remains available as a test-only probe. The
+Windows 11 24H2 connection-policy API did not reliably steer traffic in the
+test guest, even though explicitly bound traffic worked.
 [Connection policies](https://learn.microsoft.com/en-us/windows/win32/api/fwpmu/nf-fwpmu-fwpmconnectionpolicyadd0)
-[Match operators](https://learn.microsoft.com/en-us/windows/win32/api/fwptypes/ne-fwptypes-fwp_match_type)
