@@ -319,6 +319,7 @@ mod tests {
             peer_id: None,
             cipher: Cipher::Aes128Gcm,
             exporter: true,
+            keepalive: Default::default(),
         };
         let luid = NET_LUID_LH {
             Value: adapter.configure(&lease).unwrap(),
@@ -426,6 +427,7 @@ mod tests {
                 peer_id: None,
                 cipher: Cipher::Aes128Gcm,
                 exporter: true,
+                keepalive: Default::default(),
             };
             let luid = adapter.configure(&lease)?;
             let probe = |executable: &Path, port: u16, bind: bool| -> Outcome<bool> {
@@ -481,7 +483,6 @@ mod tests {
             let mut mismatches = Vec::new();
             for (mode, port) in [(Mode::Allow, 37000), (Mode::Bypass, 37010)] {
                 let profile = Profile {
-                    profile_path: String::new(),
                     mode,
                     applications: vec![ProcessName::from_path(&named)?],
                 };

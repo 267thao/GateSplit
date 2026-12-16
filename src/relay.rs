@@ -1,9 +1,15 @@
 use std::{
-    fs::File,
-    io::{BufReader, Cursor, Read},
+    io::Cursor,
     net::{Ipv4Addr, SocketAddr, ToSocketAddrs},
-    path::Path,
     sync::Arc,
+    time::Duration,
+};
+
+#[cfg(test)]
+use std::{
+    fs::File,
+    io::{BufReader, Read},
+    path::Path,
 };
 
 use rustls::{
@@ -13,54 +19,102 @@ use rustls::{
 };
 use zeroize::Zeroizing;
 
-const MAX_PROFILE: u64 = 256 * 1024;
+pub(crate) const MAX_PROFILE: usize = 256 * 1024;
 type Outcome<T> = Result<T, String>;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Transport {
+    Tcp,
+    Udp,
+}
+
+impl Transport {
+    fn parse(protocol: &str) -> Outcome<Self> {
+        match protocol {
+            "tcp" | "tcp-client" | "tcp4" | "tcp4-client" => Ok(Self::Tcp),
+            "udp" | "udp4" => Ok(Self::Udp),
+            _ => Err("Choose a TCP or IPv4 UDP relay transport.".into()),
+        }
+    }
+}
 
 pub struct Relay {
     host: String,
     port: u16,
     pub tls: Arc<ClientConfig>,
     pub name: ServerName<'static>,
+    pub transport: Transport,
     pub username_password: bool,
     pub legacy: Option<Cipher>,
     pub auth: Auth,
 }
 
 impl Relay {
+    #[cfg(test)]
     pub fn load(path: &Path) -> Outcome<Self> {
+        Self::parse(&Self::read_profile(path)?)
+    }
+
+    #[cfg(test)]
+    fn read_profile(path: &Path) -> Outcome<Zeroizing<String>> {
         let mut input = Zeroizing::new(String::new());
         BufReader::new(
             File::open(path).map_err(|error| format!("Open the relay profile. {error}"))?,
         )
-        .take(MAX_PROFILE + 1)
+        .take(MAX_PROFILE as u64 + 1)
         .read_to_string(&mut input)
         .map_err(|error| format!("Read the relay profile. {error}"))?;
-        if input.len() as u64 > MAX_PROFILE {
-            return Err("The relay profile is larger than 256 KiB.".into());
+        if input.len() > MAX_PROFILE {
+            return Err("The relay profile exceeds 256 KiB.".into());
         }
-        Self::parse(&input)
+        Ok(input)
     }
 
     pub fn addresses(&self) -> Outcome<Vec<SocketAddr>> {
         (self.host.as_str(), self.port)
             .to_socket_addrs()
-            .map(|addresses| addresses.collect())
+            .map(|addresses| {
+                addresses
+                    .filter(|address| self.transport == Transport::Tcp || address.is_ipv4())
+                    .collect()
+            })
             .map_err(|error| format!("Resolve the relay host. {error}"))
     }
 
     pub(crate) fn parse(input: &str) -> Outcome<Self> {
+        Self::parse_with_identity(input, None)
+    }
+
+    pub(crate) fn parse_directory(input: &str, ip: Ipv4Addr, hostname: &str) -> Outcome<Self> {
+        let label = hostname.strip_suffix(".opengw.net").unwrap_or(hostname);
+        if label.is_empty()
+            || label.len() > 63
+            || !label
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        {
+            return Err("VPN Gate returned an invalid relay hostname.".into());
+        }
+        let name = format!("{label}.opengw.net");
+        Self::parse_with_identity(input, Some((ip, name)))
+    }
+
+    fn parse_with_identity(input: &str, identity: Option<(Ipv4Addr, String)>) -> Outcome<Self> {
+        if input.len() > MAX_PROFILE {
+            return Err("The relay profile is larger than 256 KiB.".into());
+        }
         let mut config = Configuration::default();
         for line in input.lines() {
             config.line(line.trim().trim_start_matches('\u{feff}'))?;
         }
-        config.complete()
+        config.complete(identity)
     }
 }
 
 #[derive(Default)]
 struct Configuration {
-    remote: Option<(String, u16)>,
-    mode: Option<String>,
+    remote: Option<(String, u16, Option<Transport>)>,
+    transport: Option<Transport>,
     tunnel: bool,
     authentication: bool,
     legacy: Option<Cipher>,
@@ -125,18 +179,19 @@ impl Configuration {
             .take_while(|field| !field.starts_with(['#', ';']))
             .collect::<Vec<_>>();
         match fields.as_slice() {
-            ["remote", host, port] if self.remote.is_none() => {
+            ["remote", host, port] | ["remote", host, port, _] if self.remote.is_none() => {
                 let port = port
                     .parse::<u16>()
                     .ok()
                     .filter(|port| *port != 0)
                     .ok_or("The relay profile contains an invalid port.")?;
-                self.remote = Some((host.trim_matches('"').to_owned(), port));
+                let transport = fields
+                    .get(3)
+                    .map(|protocol| Transport::parse(protocol))
+                    .transpose()?;
+                self.remote = Some((host.trim_matches('"').to_owned(), port, transport));
             }
-            [
-                "proto",
-                protocol @ ("tcp" | "tcp-client" | "tcp4" | "tcp4-client"),
-            ] => self.mode = Some((*protocol).into()),
+            ["proto", protocol] => self.transport = Some(Transport::parse(protocol)?),
             ["dev", "tun"] => self.tunnel = true,
             ["auth-user-pass"] => self.authentication = true,
             ["cipher", "AES-128-CBC"] | ["data-ciphers-fallback", "AES-128-CBC"] => {
@@ -167,6 +222,8 @@ impl Configuration {
             ]
             | ["cipher", "AES-128-GCM" | "AES-256-GCM"]
             | ["auth-retry", "none"]
+            | ["explicit-exit-notify", "0" | "1"]
+            | ["explicit-exit-notify"]
             | ["allow-compression", "no"]
             | ["reneg-sec", _] => {}
             ["data-ciphers", values]
@@ -184,17 +241,33 @@ impl Configuration {
         Ok(())
     }
 
-    fn complete(self) -> Outcome<Relay> {
+    fn complete(self, identity: Option<(Ipv4Addr, String)>) -> Outcome<Relay> {
         if self.block.is_some() {
             return Err("A relay profile certificate block was left open.".into());
         }
-        if self.mode.is_none() || !self.tunnel {
-            return Err("Choose a TCP relay profile with a routed tunnel (dev tun).".into());
+        if !self.tunnel {
+            return Err("Choose a routed tunnel profile (dev tun).".into());
         }
-        let (host, port) = self
+        let (mut host, port, remote_transport) = self
             .remote
             .ok_or("The relay profile is missing its hostname and port.")?;
-        let name = ServerName::try_from(self.certificate_name.unwrap_or_else(|| host.clone()))
+        let transport = remote_transport
+            .or(self.transport)
+            .unwrap_or(Transport::Udp);
+        let default_name = if let Some((ip, name)) = identity {
+            // The directory profile dials an IP, while the relay certificate
+            // identifies the corresponding VPN Gate DNS name.
+            if host.parse::<Ipv4Addr>() != Ok(ip) && !host.eq_ignore_ascii_case(&name) {
+                return Err(
+                    "The profile endpoint does not match the selected VPN Gate relay.".into(),
+                );
+            }
+            host = ip.to_string();
+            name
+        } else {
+            host.clone()
+        };
+        let name = ServerName::try_from(self.certificate_name.unwrap_or(default_name))
             .map_err(|_| "The relay profile contains an invalid certificate hostname.")?;
         let mut roots = RootCertStore::empty();
         for cert in rustls_pemfile::certs(&mut Cursor::new(self.ca.as_bytes())) {
@@ -249,6 +322,7 @@ impl Configuration {
             port,
             tls: Arc::new(tls),
             name,
+            transport,
             username_password: self.authentication,
             legacy: self.legacy,
             auth: self.auth,
@@ -264,6 +338,22 @@ pub struct Lease {
     pub peer_id: Option<[u8; 3]>,
     pub cipher: Cipher,
     pub exporter: bool,
+    pub keepalive: Keepalive,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Keepalive {
+    pub interval: Duration,
+    pub timeout: Duration,
+}
+
+impl Default for Keepalive {
+    fn default() -> Self {
+        Self {
+            interval: Duration::from_secs(10),
+            timeout: Duration::from_secs(90),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -291,6 +381,7 @@ impl Lease {
         let mut peer_id = None;
         let mut cipher = None;
         let mut exporter = false;
+        let mut keepalive = Keepalive::default();
         for option in text
             .strip_prefix("PUSH_REPLY,")
             .ok_or("The relay did not send tunnel parameters.")?
@@ -328,6 +419,12 @@ impl Lease {
                 ["cipher", "AES-128-CBC"] if legacy == Some(Cipher::Aes128Cbc) => cipher = legacy,
                 ["cipher", "AES-256-CBC"] if legacy == Some(Cipher::Aes256Cbc) => cipher = legacy,
                 ["key-derivation", "tls-ekm"] => exporter = true,
+                ["ping", seconds] => {
+                    keepalive.interval = keepalive_interval(seconds, keepalive.interval)?
+                }
+                ["ping-restart", seconds] | ["ping-exit", seconds] => {
+                    keepalive.timeout = keepalive_interval(seconds, keepalive.timeout)?;
+                }
                 ["protocol-flags", flags @ ..] if flags.contains(&"tls-ekm") => exporter = true,
                 ["cipher" | "compress" | "comp-lzo" | "push-continuation", ..] => {
                     return Err("The relay requested unsupported tunnel parameters.".into());
@@ -366,8 +463,20 @@ impl Lease {
             peer_id,
             cipher,
             exporter,
+            keepalive,
         })
     }
+}
+
+fn keepalive_interval(seconds: &str, default: Duration) -> Outcome<Duration> {
+    let seconds = seconds
+        .parse::<u32>()
+        .map_err(|_| "The relay sent an invalid keepalive interval.")?;
+    Ok(if seconds == 0 {
+        default
+    } else {
+        Duration::from_secs(seconds.into())
+    })
 }
 
 #[cfg(test)]

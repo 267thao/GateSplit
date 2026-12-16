@@ -32,7 +32,24 @@ impl Steering {
         address: Ipv4Addr,
     ) -> Result<Self, String> {
         let owners = Owners::new(profile)?;
-        Self::start_on(Device::open()?, owners, tunnel, address)
+        Self::start_on(
+            Device::open(tunnel.udp_endpoints()?)?,
+            owners,
+            tunnel,
+            address,
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn start_scoped(
+        profile: Profile,
+        tunnel: Tunnel,
+        address: Ipv4Addr,
+        scope: &str,
+    ) -> Result<Self, String> {
+        let filter = Device::routing_filter(tunnel.udp_endpoints()?);
+        let device = Device::open_filter(&format!("({filter}) and ({scope})"))?;
+        Self::start_on(device, Owners::new(profile)?, tunnel, address)
     }
 
     fn start_on(
@@ -47,13 +64,19 @@ impl Steering {
         let reader = {
             let device = Arc::clone(&device);
             let stop = Arc::clone(&stop);
+            let fault = Arc::clone(&fault);
             thread::Builder::new()
                 .name("gatesplit-capture".into())
                 .spawn(move || {
                     let mut buffer = Vec::new();
                     while !stop.load(Ordering::Acquire) {
-                        let Some(packet) = device.read(&mut buffer)? else {
-                            break;
+                        let packet = match device.read(&mut buffer) {
+                            Ok(Some(packet)) => packet,
+                            Ok(None) => break,
+                            Err(error) => {
+                                record_failure(&fault, &error);
+                                return Err(error);
+                            }
                         };
                         if sender.send(packet).is_err() {
                             break;
@@ -77,70 +100,83 @@ impl Steering {
             thread::Builder::new()
                 .name("gatesplit-steering".into())
                 .spawn(move || {
-                    let mut tunnel = Some(tunnel);
-                    let mut nat = Nat::new(address);
-                    while !stop.load(Ordering::Acquire) {
-                        for _ in 0..64 {
-                            let mut packet = match receiver.try_recv() {
-                                Ok(packet) => packet,
-                                Err(TryRecvError::Empty) => break,
-                                Err(TryRecvError::Disconnected) if stop.load(Ordering::Acquire) => {
-                                    return Ok(());
-                                }
-                                Err(TryRecvError::Disconnected) => {
-                                    return Err("WinDivert packet capture stopped.".into());
-                                }
-                            };
-                            let Some(header) = parse(&packet.bytes) else {
-                                continue;
-                            };
-                            match owners.decide(header.flow, packet.address.interface())? {
-                                Decision::Direct => device.inject(&mut packet)?,
-                                Decision::Tunnel => {
-                                    if let Some(active) = &mut tunnel
-                                        && nat.outbound(&mut packet, header, Instant::now())
+                    let result = (|| -> Result<(), String> {
+                        let mut tunnel = Some(tunnel);
+                        let mut nat = Nat::new(address);
+                        while !stop.load(Ordering::Acquire) {
+                            for _ in 0..64 {
+                                let mut packet = match receiver.try_recv() {
+                                    Ok(packet) => packet,
+                                    Err(TryRecvError::Empty) => break,
+                                    Err(TryRecvError::Disconnected)
+                                        if stop.load(Ordering::Acquire) =>
                                     {
-                                        device.checksum(&mut packet.bytes, &mut packet.address)?;
-                                        if let Err(error) = active.send(&packet.bytes) {
-                                            *fault.lock().expect("fault lock") = Some(error);
-                                            tunnel = None;
+                                        return Ok(());
+                                    }
+                                    Err(TryRecvError::Disconnected) => {
+                                        return Err("WinDivert packet capture stopped.".into());
+                                    }
+                                };
+                                let Some(header) = parse(&packet.bytes) else {
+                                    continue;
+                                };
+                                match owners.decide(header.flow, packet.address.interface())? {
+                                    Decision::Direct => device.inject(&mut packet)?,
+                                    Decision::Tunnel => {
+                                        if let Some(active) = &mut tunnel
+                                            && nat.outbound(&mut packet, header, Instant::now())
+                                        {
+                                            device
+                                                .checksum(&mut packet.bytes, &mut packet.address)?;
+                                            if let Err(error) = active.send(&packet.bytes) {
+                                                record_failure(&fault, &error);
+                                                tunnel = None;
+                                            }
                                         }
                                     }
+                                    Decision::Unknown => {}
                                 }
-                                Decision::Unknown => {}
                             }
-                        }
-                        if let Some(active) = &mut tunnel {
-                            match active.receive() {
-                                Ok(Some(bytes)) => {
-                                    if let Some(mut reply) = nat.inbound(bytes, Instant::now()) {
-                                        device.inject(&mut reply)?;
+                            if let Some(active) = &mut tunnel {
+                                match active.receive() {
+                                    Ok(Some(bytes)) => {
+                                        if let Some(mut reply) = nat.inbound(bytes, Instant::now())
+                                        {
+                                            device.inject(&mut reply)?;
+                                        }
+                                    }
+                                    Ok(None) => {}
+                                    Err(error) => {
+                                        // Direct flows still work; selected packets are never
+                                        // reinjected through the physical interface.
+                                        record_failure(&fault, &error);
+                                        tunnel = None;
                                     }
                                 }
-                                Ok(None) => {}
-                                Err(error) => {
-                                    // Direct flows still work; selected packets are never
-                                    // reinjected through the physical interface.
-                                    *fault.lock().expect("fault lock") = Some(error);
-                                    tunnel = None;
-                                }
+                            } else {
+                                thread::sleep(Duration::from_millis(5));
                             }
-                        } else {
-                            thread::sleep(Duration::from_millis(5));
                         }
+                        Ok(())
+                    })();
+                    if let Err(error) = &result {
+                        record_failure(&fault, error);
                     }
-                    Ok(())
+                    result
                 })
                 .map_err(|error| format!("Start the process routing worker. {error}"))?,
         );
         Ok(steering)
     }
 
-    pub(crate) fn running(&self) -> bool {
-        self.worker
-            .as_ref()
-            .is_some_and(|worker| !worker.is_finished())
-            && self.fault.lock().expect("fault lock").is_none()
+    pub(crate) fn failure(&self) -> Option<String> {
+        self.fault.lock().expect("fault lock").clone().or_else(|| {
+            if self.worker.as_ref().is_some_and(JoinHandle::is_finished) {
+                Some("The Windows routing worker stopped unexpectedly.".into())
+            } else {
+                None
+            }
+        })
     }
 
     pub(crate) fn disconnect(mut self) -> Result<(), String> {
@@ -162,6 +198,13 @@ impl Steering {
                 .map_or(Ok(()), Err),
         )
     }
+}
+
+fn record_failure(fault: &Mutex<Option<String>>, message: &str) {
+    fault
+        .lock()
+        .expect("fault lock")
+        .get_or_insert_with(|| message.to_owned());
 }
 
 impl Drop for Steering {
@@ -227,7 +270,6 @@ mod tests {
             );
             for mode in [Mode::Allow, Mode::Bypass] {
                 let mut owners = Owners::new(Profile {
-                    profile_path: String::new(),
                     mode,
                     applications: vec![ProcessName::from_path(&listed)?],
                 })?;

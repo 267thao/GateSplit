@@ -1,8 +1,9 @@
-use std::path::Path;
+use std::net::SocketAddr;
 
 #[cfg(test)]
 use std::{
     net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream},
+    path::Path,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -13,9 +14,9 @@ use std::{
 
 use crate::{
     profile::{Mode, ProcessName, Profile},
-    relay::Relay,
+    relay::{Relay, Transport},
     steering::Steering,
-    wire::Tunnel,
+    wire::{RelayPing, Tunnel},
 };
 
 #[cfg(test)]
@@ -26,11 +27,14 @@ use crate::{
 
 pub struct Session {
     steering: Steering,
+    pub transport: Transport,
+    pub peer: SocketAddr,
+    pub udp_ping: Option<RelayPing>,
 }
 
 impl Session {
-    pub fn running(&self) -> bool {
-        self.steering.running()
+    pub fn failure(&self) -> Option<String> {
+        self.steering.failure()
     }
 
     pub fn disconnect(self) -> Result<(), String> {
@@ -38,16 +42,25 @@ impl Session {
     }
 }
 
-pub fn connect(profile: Profile) -> Result<Session, String> {
+pub fn connect(
+    profile: Profile,
+    load_relay: impl FnOnce() -> Result<Relay, String>,
+) -> Result<Session, String> {
     let own_process =
         ProcessName::from_path(&std::env::current_exe().map_err(|error| error.to_string())?)?;
     if profile.mode == Mode::Allow && profile.applications.contains(&own_process) {
         return Err("GateSplit's own relay connection needs the direct interface.".into());
     }
-    let relay = Relay::load(Path::new(&profile.profile_path))?;
-    let (tunnel, lease) = Tunnel::connect(relay)?;
+    let relay = load_relay()?;
+    let transport = relay.transport;
+    let (mut tunnel, lease) = Tunnel::connect(relay)?;
+    let peer = tunnel.peer()?;
+    let udp_ping = tunnel.start_udp_ping();
     Ok(Session {
         steering: Steering::start(profile, tunnel, lease.address)?,
+        transport,
+        peer,
+        udp_ping,
     })
 }
 
@@ -166,6 +179,7 @@ mod tests {
                 peer_id: None,
                 cipher: Cipher::Aes128Gcm,
                 exporter: true,
+                keepalive: Default::default(),
             })
             .unwrap();
         verify_policy(&api, &adapter, luid, &name, address).unwrap();
@@ -217,9 +231,11 @@ mod tests {
     #[test]
     #[ignore = "requires signed WinDivert, an isolated elevated host, and a live relay profile"]
     fn verifies_live_egress_in_both_modes() {
-        verify_live_egress(&system_program("curl.exe"), |executable| {
-            http_egress(executable, &[])
-        });
+        verify_live_egress(
+            &system_program("curl.exe"),
+            |executable| http_egress(executable, &[]),
+            connect_file,
+        );
     }
 
     #[test]
@@ -227,9 +243,11 @@ mod tests {
     fn verifies_live_quic_egress_in_both_modes() {
         let curl = std::env::var_os("GATESPLIT_TEST_HTTP3_CURL")
             .expect("set GATESPLIT_TEST_HTTP3_CURL to an HTTP/3-enabled curl.exe");
-        verify_live_egress(Path::new(&curl), |executable| {
-            http_egress(executable, &["--http3-only", "--ca-native"])
-        });
+        verify_live_egress(
+            Path::new(&curl),
+            |executable| http_egress(executable, &["--http3-only", "--ca-native"]),
+            connect_file,
+        );
     }
 
     fn http_egress(executable: &Path, options: &[&str]) -> Result<Ipv4Addr, String> {
@@ -256,27 +274,43 @@ mod tests {
     #[ignore = "requires signed WinDivert, an isolated elevated host, and a live relay profile"]
     fn verifies_live_udp_egress_in_both_modes() {
         const RESOLVER: Ipv4Addr = Ipv4Addr::new(208, 67, 222, 222);
-        verify_live_egress(&system_program("nslookup.exe"), |executable| {
-            let output = probe(
-                executable,
-                &[
-                    "-novc",
-                    "-timeout=5",
-                    "-retry=1",
-                    "-type=A",
-                    "myip.opendns.com.",
-                    &RESOLVER.to_string(),
-                ],
-            )?;
-            // OpenDNS returns the query's source address in the answer.
-            output
-                .lines()
-                .filter_map(|line| line.split_whitespace().last()?.parse().ok())
-                .find(|&ip| ip != RESOLVER)
-                .ok_or_else(|| {
-                    format!("The UDP egress endpoint returned no IPv4 address: {output}")
+        verify_live_egress(
+            &system_program("nslookup.exe"),
+            |executable| {
+                let output = probe(
+                    executable,
+                    &[
+                        "-novc",
+                        "-timeout=5",
+                        "-retry=1",
+                        "-type=A",
+                        "myip.opendns.com.",
+                        &RESOLVER.to_string(),
+                    ],
+                )?;
+                // OpenDNS returns the query's source address in the answer.
+                output
+                    .lines()
+                    .filter_map(|line| line.split_whitespace().last()?.parse().ok())
+                    .find(|&ip| ip != RESOLVER)
+                    .ok_or_else(|| {
+                        format!("The UDP egress endpoint returned no IPv4 address: {output}")
+                    })
+            },
+            |profile, path| {
+                let relay = Relay::load(path)?;
+                let transport = relay.transport;
+                let (tunnel, lease) = Tunnel::connect(relay)?;
+                let peer = tunnel.peer()?;
+                let scope = format!("udp and ip.DstAddr == {RESOLVER} and udp.DstPort == 53");
+                Ok(Session {
+                    steering: Steering::start_scoped(profile, tunnel, lease.address, &scope)?,
+                    transport,
+                    peer,
+                    udp_ping: None,
                 })
-        });
+            },
+        );
     }
 
     fn probe(executable: &Path, args: &[&str]) -> Result<String, String> {
@@ -303,7 +337,15 @@ mod tests {
             .join(name)
     }
 
-    fn verify_live_egress(program: &Path, egress: impl Fn(&Path) -> Result<Ipv4Addr, String>) {
+    fn connect_file(profile: Profile, path: &Path) -> Result<Session, String> {
+        connect(profile, || Relay::load(path))
+    }
+
+    fn verify_live_egress(
+        program: &Path,
+        egress: impl Fn(&Path) -> Result<Ipv4Addr, String>,
+        connect_test: impl Fn(Profile, &Path) -> Result<Session, String>,
+    ) {
         let profile_path =
             std::env::var("GATESPLIT_TEST_PROFILE").expect("set GATESPLIT_TEST_PROFILE");
         let temp = std::env::temp_dir().join(format!("gatesplit-egress-{}", std::process::id()));
@@ -321,7 +363,7 @@ mod tests {
                     mode,
                     applications: vec![ProcessName::from_path(&named)?],
                 })?;
-                let session = connect(profile)?;
+                let session = connect_test(profile, Path::new(&profile_path))?;
                 let listed = egress(&named);
                 let unlisted = egress(&other);
                 session.disconnect()?;
