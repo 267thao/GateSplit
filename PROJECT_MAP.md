@@ -58,3 +58,21 @@ flowchart LR
 | Platform notes | `_shared/windows-vpn.md` | Record Windows VPN and routing behavior relied on by the implementation. |
 | Development stages | `stages/` | Track product scope, implementation notes, and verification outcomes. |
 
+## Key functions
+
+Start here when changing profile settings or the relay browser. This is a
+short entry-point guide, not a full API reference.
+
+| Function | When to look here | Behavior to preserve |
+| --- | --- | --- |
+| [`ProcessProfiles::read`](src/profile.rs#L124) | The desktop UI calls it after reading settings from disk. | Parses settings text without doing file I/O. Missing or empty text gets defaults; older nondefault application lists are kept in a profile named **Previous rules**. |
+| [`ProcessProfiles::validate_name`](src/profile.rs#L193) | The settings reader and the Add/Rename dialog use the same name rules. | Trims input, rejects empty or control-character names and names over 60 UTF-16 units, and checks for duplicates without regard to case. A rename may keep its own name. No state changes. |
+| [`State::change_profiles`](src/ui.rs#L1045) | UI actions use it to add, rename, select, or otherwise edit a profile. | Saves the edit before returning success. If saving fails, restores the previous in-memory profiles and redraws the controls. |
+| [`State::save`](src/ui.rs#L947) | Look here when changing where or how the desktop UI persists settings. | Creates the settings folder if needed, writes the updated text to a temporary file, then renames it to the settings path. File errors go back to the caller. |
+| [`State::draw_relays`](src/ui.rs#L1185) | A relay refresh or country-filter change redraws the browser. | Rebuilds the visible rows from the in-memory list and keeps the requested relay selected if it is still visible. It updates the UI and its row-to-relay mapping without fetching data. |
+
+Existing checks: [`seeds_defaults_and_preserves_previous_rules`](src/profile.rs#L238)
+covers defaults, legacy settings, duplicate names, and a save-format round trip.
+The opt-in Windows check
+[`filters_and_refreshes_the_live_relay_list`](src/ui.rs#L2100) exercises
+profile edits and relay filtering; it requires desktop controls and VPN Gate access.
