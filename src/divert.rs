@@ -44,7 +44,7 @@ const _: () = assert!(size_of::<Address>() == 80);
 impl Address {
     pub(crate) fn inbound(self) -> Self {
         Self {
-            // Only IfIdx and SubIfIdx are required for an inbound injection.
+
             data: self.data,
             flags: self.flags & !OUTBOUND,
             ..Self::default()
@@ -73,7 +73,7 @@ pub(crate) struct Api {
 
 struct Library(HMODULE);
 
-// The DLL remains loaded until its last user releases the Arc.
+
 unsafe impl Send for Library {}
 unsafe impl Sync for Library {}
 
@@ -147,7 +147,7 @@ pub(crate) struct Device {
     handle: HANDLE,
 }
 
-// WinDivert supports receive, send and shutdown from different threads.
+
 unsafe impl Send for Device {}
 unsafe impl Sync for Device {}
 
@@ -158,7 +158,7 @@ impl Device {
 
     pub(crate) fn routing_filter(udp_relay: Option<(SocketAddr, SocketAddr)>) -> String {
         if let Some((SocketAddr::V4(local), SocketAddr::V4(remote))) = udp_relay {
-            // Route the tunnel socket outside its own WinDivert capture queue.
+
             return format!(
                 "({FILTER}) and (!ip or !udp or ip.SrcAddr != {} or udp.SrcPort != {} or ip.DstAddr != {} or udp.DstPort != {})",
                 local.ip(),
@@ -233,8 +233,8 @@ impl Device {
         if !ok.as_bool() {
             let error = std::io::Error::last_os_error();
             if error.raw_os_error() == Some(ERROR_HOST_UNREACHABLE.0 as i32) {
-                // WinDivert can reject an individual packet when its hop limit
-                // expires during reinjection. This does not invalidate the tunnel.
+
+
                 return Ok(());
             }
             return Err(format!("Reinject a WinDivert packet. {error}"));

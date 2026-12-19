@@ -311,8 +311,8 @@ fn scan<T>(
 }
 
 fn relay_row(row: &str) -> Option<(RelayEntry, &str)> {
-    // VPN Gate puts free-form operator text after the fixed metadata and the
-    // base64 profile at the end of the line.
+
+
     let mut fields = row.splitn(8, ',');
     let hostname = fields.next()?;
     let ip = fields.next()?.parse().ok()?;

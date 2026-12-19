@@ -255,8 +255,8 @@ impl Configuration {
             .or(self.transport)
             .unwrap_or(Transport::Udp);
         let default_name = if let Some((ip, name)) = identity {
-            // The directory profile dials an IP, while the relay certificate
-            // identifies the corresponding VPN Gate DNS name.
+
+
             if host.parse::<Ipv4Addr>() != Ok(ip) && !host.eq_ignore_ascii_case(&name) {
                 return Err(
                     "The profile endpoint does not match the selected VPN Gate relay.".into(),
@@ -278,7 +278,7 @@ impl Configuration {
         if roots.is_empty() {
             return Err("The relay profile must provide a trusted CA certificate.".into());
         }
-        // The relay profile does not negotiate post-quantum TLS extensions.
+
         #[allow(deprecated)]
         let provider = rustls::crypto::ring::default_provider();
         let provider = Arc::new(provider);
@@ -307,8 +307,8 @@ impl Configuration {
                 .load_private_key(key)
                 .map_err(|error| format!("Read the client identity. {error}"))?;
             let identity = CertifiedKey::new(certificates, key);
-            // Some relay profiles carry a version 1 client certificate. The
-            // relay verifies that certificate and proof of key possession.
+
+
             if matches!(
                 identity.keys_match(),
                 Err(Error::InconsistentKeys(InconsistentKeys::KeyMismatch))

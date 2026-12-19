@@ -163,7 +163,7 @@ fn tray_menu(window: HWND, location: WPARAM) -> windows::core::Result<()> {
                 None,
             )
             .0;
-            // Dismiss the menu correctly when the user clicks elsewhere.
+
             let _ = PostMessageW(Some(window), WM_NULL, WPARAM(0), LPARAM(0));
             if selected == 0 {
                 let _ = Shell_NotifyIconW(NIM_SETFOCUS, &tray_data(window));
@@ -1796,8 +1796,8 @@ unsafe extern "system" fn window_proc(
         return LRESULT(0);
     }
     let state = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const RefCell<State>;
-    // The message loop owns the RefCell until the window is destroyed.
-    // A modal file dialog can re-enter this procedure while state is borrowed.
+
+
     if let Some(state) = unsafe { state.as_ref() }
         && let Ok(mut state) = state.try_borrow_mut()
     {

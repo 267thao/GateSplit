@@ -58,8 +58,8 @@ pub struct Adapter {
     route: Option<MIB_IPFORWARD_ROW2>,
 }
 
-// The adapter and packet ring move together to one worker and stay owned
-// there until that worker terminates.
+
+
 unsafe impl Send for Adapter {}
 
 impl Adapter {
@@ -93,7 +93,7 @@ impl Adapter {
                 let name = concat!($name, "\0");
                 let pointer = unsafe { GetProcAddress(library.0, PCSTR(name.as_ptr())) }
                     .ok_or(concat!("Wintun is missing ", $name, "."))?;
-                // The signature is defined by the public Wintun C ABI.
+
                 unsafe {
                     std::mem::transmute::<unsafe extern "system" fn() -> isize, $signature>(pointer)
                 }
@@ -239,7 +239,7 @@ impl Adapter {
         let buffer = unsafe { (self.api.allocate)(self.session, packet.len() as u32) };
         if buffer.is_null() {
             let error = std::io::Error::last_os_error();
-            // A full ring is packet loss. TCP can retransmit after it drains.
+
             return if error.raw_os_error() == Some(ERROR_BUFFER_OVERFLOW.0 as i32) {
                 Ok(())
             } else {
@@ -367,8 +367,8 @@ mod tests {
         let header = usize::from(packet[0] & 0x0f) * 4;
         assert_eq!(&packet[header + 8..length], outbound);
 
-        // Return a UDP datagram on the reverse of the established flow. IPv4
-        // allows a zero UDP checksum, but its IP header checksum is mandatory.
+
+
         let reply = b"GateSplit driver received";
         let mut frame = vec![0; 28 + reply.len()];
         frame[0] = 0x45;

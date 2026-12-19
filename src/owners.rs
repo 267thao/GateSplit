@@ -165,7 +165,7 @@ impl Owners {
                         record(row.dwOwningPid);
                     }
                 }
-                // Dual-stack UDP sockets also appear as IPv6 wildcard binds.
+
                 for row in table::<MIB_UDP6ROW_OWNER_PID>(&mut self.table, |ptr, size| unsafe {
                     GetExtendedUdpTable(ptr, size, false, af6, UDP_TABLE_OWNER_PID, 0)
                 })? {
@@ -217,8 +217,8 @@ fn table<T: Copy>(
                 if used > bytes as usize {
                     return Err("Windows returned an invalid socket table.".into());
                 }
-                // The four owner-PID table layouts start with a DWORD count
-                // followed by rows containing only scalars and byte arrays.
+
+
                 return Ok(unsafe {
                     std::slice::from_raw_parts(storage.as_ptr().add(1).cast(), count)
                 });
@@ -238,7 +238,7 @@ fn table<T: Copy>(
 
 struct Handle(HANDLE);
 
-// A process/token handle can be queried or closed from another thread.
+
 unsafe impl Send for Handle {}
 
 impl Handle {

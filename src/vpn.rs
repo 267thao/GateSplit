@@ -83,7 +83,7 @@ fn verify_policy(
     let _probe = routing::probe_policy(api, luid, process, destination)?;
     let timeout = Duration::from_secs(2);
     thread::scope(|scope| {
-        // The probe's SYN is consumed locally; it is never sent to the relay.
+
         let socket = thread::Builder::new()
             .spawn_scoped(scope, move || {
                 TcpStream::connect_timeout(&destination.into(), timeout)
@@ -288,7 +288,7 @@ mod tests {
                         &RESOLVER.to_string(),
                     ],
                 )?;
-                // OpenDNS returns the query's source address in the answer.
+
                 output
                     .lines()
                     .filter_map(|line| line.split_whitespace().last()?.parse().ok())
