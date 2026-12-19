@@ -132,7 +132,7 @@ impl Wire {
                 match socket.recv(&mut bytes) {
                     Ok(size) if (1..=MAX_FRAME).contains(&size) => Ok(Some(bytes[..size].to_vec())),
                     Ok(_) => Ok(None),
-                    // Winsock reports an oversized datagram as WSAEMSGSIZE.
+
                     Err(error) if error.raw_os_error() == Some(10040) => Ok(None),
                     Err(error)
                         if matches!(
@@ -317,8 +317,8 @@ impl Control {
         probe.next = now + Duration::from_secs(5);
         let reading = Arc::clone(&probe.reading);
         let id = self.sent;
-        // An empty control frame has a sequence number and is acknowledged
-        // by the relay, but contributes no TLS bytes to the OpenVPN session.
+
+
         if self.output(transport, CONTROL, &[]).is_ok() {
             if let Some(probe) = self.udp.as_mut().and_then(|udp| udp.probe.as_mut()) {
                 probe.pending = Some((id, now));
@@ -1187,8 +1187,8 @@ pub(crate) mod tests {
             lease.keepalive.timeout.as_secs()
         );
 
-        // Send a DNS query through the encrypted data channel without using a
-        // virtual adapter. This distinguishes key agreement from packet interoperability.
+
+
         let dns = b"\x71\x24\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x07example\x03com\x00\x00\x01\x00\x01";
         let remote = [1, 1, 1, 1];
         let port = 44053u16;

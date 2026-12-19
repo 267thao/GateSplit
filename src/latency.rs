@@ -19,8 +19,8 @@ impl Drop for EchoHandle {
 
 pub fn measure(peer: SocketAddr) -> Option<u32> {
     const TIMEOUT_MS: u32 = 900;
-    // The buffer is aligned for either reply layout and includes room for
-    // ICMP error data and the IPv6 I/O status block.
+
+
     let mut reply = [0u64; 32];
     let size = size_of_val(&reply) as u32;
     let ptr = reply.as_mut_ptr().cast();

@@ -68,8 +68,8 @@ impl PolicyApi {
         let symbol = unsafe { GetProcAddress(library, s!("FwpmConnectionPolicyAdd0")) };
         match symbol {
             Some(symbol) => {
-                // The SDK declares AddPolicy's signature. Resolve it at runtime so
-                // earlier Windows builds can still open the application.
+
+
                 let add =
                     unsafe { transmute::<unsafe extern "system" fn() -> isize, AddPolicy>(symbol) };
                 Ok(Self { library, add })
@@ -94,13 +94,13 @@ impl Drop for PolicyApi {
 
 pub struct Session(HANDLE);
 
-// BFE session handles are RPC context handles. The GUI owns one after the
-// connection worker finishes and can move it to a disconnect worker.
+
+
 unsafe impl Send for Session {}
 
 impl Drop for Session {
     fn drop(&mut self) {
-        // Closing the dynamic session removes all of its policies and filters.
+
         unsafe {
             FwpmEngineClose0(self.0);
         }
@@ -282,8 +282,8 @@ impl UserDescriptor {
                 ConvertSidToStringSidW(user.User.Sid, &mut sid_text)?;
                 let sid = sid_text.to_string();
                 LocalFree(Some(HLOCAL(sid_text.0.cast())));
-                // Match the user SID for the connecting process, including the
-                // user's normal non-elevated applications.
+
+
                 let sddl = HSTRING::from(format!("D:(A;;CC;;;{})", sid?));
                 let mut descriptor = PSECURITY_DESCRIPTOR::default();
                 ConvertStringSecurityDescriptorToSecurityDescriptorW(
@@ -338,8 +338,8 @@ fn scoped_conditions(user: &mut FWP_BYTE_BLOB) -> [FWPM_FILTER_CONDITION0; 2] {
 }
 
 fn app_suffix(name: &ProcessName) -> Vec<u16> {
-    // Microsoft's FWP_MATCH_PREFIX compares a suffix. Include the path separator
-    // so alsochrome.exe never matches a rule for chrome.exe.
+
+
     "\\".encode_utf16()
         .chain(name.as_str().encode_utf16())
         .chain([0])
@@ -411,7 +411,7 @@ pub fn probe_policy(
             },
         },
     ]);
-    // Install the direct-route block first so a failed probe cannot leave the host.
+
     conditions.push(interface_condition(&tunnel, FWP_MATCH_NOT_EQUAL));
     session.filter(Family::V4, sublayer, FWP_ACTION_BLOCK, 40, &mut conditions)?;
     conditions.pop();
@@ -488,7 +488,7 @@ fn route(family: Family, interface: Option<u64>) -> Option<Route> {
     let mut source = SOCKADDR_INET::default();
     let interface = interface.map(|value| NET_LUID_LH { Value: value });
     unsafe {
-        // This is a routing-table lookup. It sends no network traffic.
+
         let result = GetBestRoute2(
             interface.as_ref().map(|luid| luid as *const _),
             0,

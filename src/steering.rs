@@ -147,8 +147,8 @@ impl Steering {
                                     }
                                     Ok(None) => {}
                                     Err(error) => {
-                                        // Direct flows still work; selected packets are never
-                                        // reinjected through the physical interface.
+
+
                                         record_failure(&fault, &error);
                                         tunnel = None;
                                     }
@@ -312,7 +312,7 @@ mod tests {
                                 {
                                     return Err("Could not translate the UDP probe.".into());
                                 }
-                                // Simulate the authenticated peer's UDP response.
+
                                 packet.bytes[12..20].rotate_left(4);
                                 packet.bytes[20..24].rotate_left(2);
                                 packet.bytes[28..].copy_from_slice(b"tunnel");
