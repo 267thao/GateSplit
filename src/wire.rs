@@ -752,14 +752,13 @@ impl Tunnel {
     }
 
     #[cfg(windows)]
-    pub(crate) fn udp_endpoints(&self) -> Outcome<Option<(SocketAddr, SocketAddr)>> {
-        match &self.wire {
-            Wire::Tcp(_) => Ok(None),
-            Wire::Udp(socket) => socket
-                .local_addr()
-                .and_then(|local| socket.peer_addr().map(|remote| Some((local, remote))))
-                .map_err(|error| format!("Read the UDP relay socket addresses. {error}")),
-        }
+    pub(crate) fn relay_endpoints(&self) -> Outcome<(Transport, SocketAddr, SocketAddr)> {
+        let (protocol, local) = match &self.wire {
+            Wire::Tcp(wire) => (Transport::Tcp, wire.socket.local_addr()),
+            Wire::Udp(socket) => (Transport::Udp, socket.local_addr()),
+        };
+        let local = local.map_err(|error| format!("Read the local relay address. {error}"))?;
+        Ok((protocol, local, self.peer()?))
     }
 
     pub fn connect(relay: Relay) -> Outcome<(Self, Lease)> {

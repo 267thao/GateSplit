@@ -1,3 +1,4 @@
+use crate::relay::Transport;
 use std::{
     ffi::{CString, c_char},
     mem::transmute,
@@ -152,28 +153,52 @@ unsafe impl Send for Device {}
 unsafe impl Sync for Device {}
 
 impl Device {
-    pub(crate) fn open(udp_relay: Option<(SocketAddr, SocketAddr)>) -> Result<Arc<Self>, String> {
-        Self::open_filter(&Self::routing_filter(udp_relay))
+    pub(crate) fn open(relay: (Transport, SocketAddr, SocketAddr)) -> Result<Arc<Self>, String> {
+        Self::open_filter(&Self::routing_filter(relay))
     }
 
-    pub(crate) fn routing_filter(udp_relay: Option<(SocketAddr, SocketAddr)>) -> String {
-        if let Some((SocketAddr::V4(local), SocketAddr::V4(remote))) = udp_relay {
-
-            return format!(
-                "({FILTER}) and (!ip or !udp or ip.SrcAddr != {} or udp.SrcPort != {} or ip.DstAddr != {} or udp.DstPort != {})",
-                local.ip(),
-                local.port(),
-                remote.ip(),
-                remote.port(),
-            );
-        }
-        FILTER.into()
+    pub(crate) fn routing_filter(
+        (transport, local, remote): (Transport, SocketAddr, SocketAddr),
+    ) -> String {
+        let protocol = match transport {
+            Transport::Tcp => "tcp",
+            Transport::Udp => "udp",
+        };
+        let ip = if local.is_ipv4() { "ip" } else { "ipv6" };
+        format!(
+            "({FILTER}) and (!{ip} or !{protocol} or {ip}.SrcAddr != {} or {protocol}.SrcPort != {} or {ip}.DstAddr != {} or {protocol}.DstPort != {})",
+            local.ip(), local.port(), remote.ip(), remote.port()
+        )
     }
 
     pub(crate) fn open_filter(filter: &str) -> Result<Arc<Self>, String> {
+        Self::open_layer(filter, 0, 0)
+    }
+
+    pub(crate) fn observe(layer: i32) -> Result<Arc<Self>, String> {
+        // SNIFF | RECV_ONLY: metadata only, never block socket operations.
+        Self::open_layer("protocol == 6", layer, 1 | 4)
+    }
+
+    pub(crate) fn next_port(&self) -> Result<Option<u16>, String> {
+        let mut address = Address::default();
+        if unsafe {
+            (self.api.recv)(self.handle, std::ptr::null_mut(), 0,
+                std::ptr::null_mut(), &mut address)
+        }.as_bool() {
+            // FLOW and SOCKET share the same host-order LocalPort at byte 52.
+            return Ok(Some(address.data[13] as u16));
+        }
+        if std::io::Error::last_os_error().raw_os_error() == Some(ERROR_NO_DATA.0 as i32) {
+            return Ok(None);
+        }
+        Err(last_error("Read WinDivert connection event"))
+    }
+
+    fn open_layer(filter: &str, layer: i32, flags: u64) -> Result<Arc<Self>, String> {
         let api = Api::load()?;
         let filter = CString::new(filter).map_err(|error| error.to_string())?;
-        let handle = unsafe { (api.open)(filter.as_ptr(), 0, 0, 0) };
+        let handle = unsafe { (api.open)(filter.as_ptr(), layer, 0, flags) };
         if handle.is_invalid() {
             return Err(last_error("Start the signed WinDivert packet driver"));
         }

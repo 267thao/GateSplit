@@ -3,6 +3,8 @@
 #[cfg(all(windows, test))]
 mod adapter;
 #[cfg(windows)]
+mod connections;
+#[cfg(windows)]
 mod directory;
 #[cfg(windows)]
 mod divert;

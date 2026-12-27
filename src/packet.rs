@@ -30,7 +30,7 @@ pub(crate) struct Header {
     pub(crate) flow: Flow,
     transport: usize,
     pub(crate) tcp_open: bool,
-    tcp_closed: bool,
+    pub(crate) tcp_closed: bool,
 }
 
 pub(crate) fn parse(bytes: &[u8]) -> Option<Header> {

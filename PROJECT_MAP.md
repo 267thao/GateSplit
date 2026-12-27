@@ -36,9 +36,11 @@ flowchart LR
     Profile --> Legacy
     Profile --> VPN
     VPN -->|TCP or UDP| Peer
-    Driver <-->|Capture and reinject| Steering
-    Steering --> Owners
-    Steering <-->|Selected packets| NAT
+    Driver <-->|Capture and reinject direct traffic immediately| Steering
+    Driver -->|SOCKET and FLOW events| CacheTCP["TCP route cache<br/>src/connections.rs"]
+    Steering --> CacheTCP
+    CacheTCP -->|UDP, new TCP, expired or invalidated entries| Owners
+    Steering -->|Bounded queue for selected packets only| NAT
     NAT <--> VPN
     Driver -->|Direct traffic| Internet[Direct network]
 ```
@@ -52,7 +54,7 @@ flowchart LR
 | Relay latency | `src/wire.rs`, `src/latency.rs` | Measure acknowledgments on the active UDP control channel or use ICMP for TCP relays. |
 | Profiles and process policy | `src/profile.rs`, `src/relay.rs`, `src/legacy.rs` | Validate routing rules and relay profiles. |
 | VPN protocol | `src/vpn.rs`, `src/relay.rs`, `src/wire.rs` | Authenticate the relay and carry encrypted packets over TCP or IPv4 UDP. |
-| Process steering | `src/steering.rs`, `src/owners.rs` | Resolve socket ownership and route packets by executable basename. |
+| Process steering | `src/steering.rs`, `src/connections.rs`, `src/owners.rs` | Cache TCP decisions for up to two seconds, invalidate on socket and flow events, and check UDP ownership per packet. |
 | Packet I/O | `src/divert.rs`, `src/packet.rs` | Capture and reinject packets with WinDivert; translate selected IPv4 flows. |
 | Historical probes | `src/routing.rs`, `src/adapter.rs` | Exercise the former WFP/Wintun design in test builds only. |
 | Platform notes | `_shared/windows-vpn.md` | Record Windows VPN and routing behavior relied on by the implementation. |

@@ -25,6 +25,23 @@ pub(crate) struct Steering {
     worker: Option<JoinHandle<Result<(), String>>>,
 }
 
+fn dispatch<T>(
+    decision: Decision,
+    packet: T,
+    tunnel: &mpsc::SyncSender<T>,
+    direct: impl FnOnce(T) -> Result<(), String>,
+) -> Result<(), String> {
+    match decision {
+        Decision::Direct => direct(packet),
+        Decision::Unknown => Ok(()),
+        // Never let a congested VPN block direct traffic or spill onto the direct route.
+        Decision::Tunnel => match tunnel.try_send(packet) {
+            Ok(()) | Err(mpsc::TrySendError::Full(_)) => Ok(()),
+            Err(mpsc::TrySendError::Disconnected(_)) => Err("VPN worker stopped.".into()),
+        },
+    }
+}
+
 impl Steering {
     pub(crate) fn start(
         profile: Profile,
@@ -33,7 +50,7 @@ impl Steering {
     ) -> Result<Self, String> {
         let owners = Owners::new(profile)?;
         Self::start_on(
-            Device::open(tunnel.udp_endpoints()?)?,
+            Device::open(tunnel.relay_endpoints()?)?,
             owners,
             tunnel,
             address,
@@ -47,7 +64,7 @@ impl Steering {
         address: Ipv4Addr,
         scope: &str,
     ) -> Result<Self, String> {
-        let filter = Device::routing_filter(tunnel.udp_endpoints()?);
+        let filter = Device::routing_filter(tunnel.relay_endpoints()?);
         let device = Device::open_filter(&format!("({filter}) and ({scope})"))?;
         Self::start_on(device, Owners::new(profile)?, tunnel, address)
     }
@@ -61,6 +78,7 @@ impl Steering {
         let stop = Arc::new(AtomicBool::new(false));
         let fault = Arc::new(Mutex::new(None));
         let (sender, receiver) = mpsc::sync_channel(256);
+        let mut connections = crate::connections::Connections::new();
         let reader = {
             let device = Arc::clone(&device);
             let stop = Arc::clone(&stop);
@@ -68,21 +86,30 @@ impl Steering {
             thread::Builder::new()
                 .name("gatesplit-capture".into())
                 .spawn(move || {
-                    let mut buffer = Vec::new();
-                    while !stop.load(Ordering::Acquire) {
-                        let packet = match device.read(&mut buffer) {
-                            Ok(Some(packet)) => packet,
-                            Ok(None) => break,
-                            Err(error) => {
-                                record_failure(&fault, &error);
-                                return Err(error);
-                            }
-                        };
-                        if sender.send(packet).is_err() {
-                            break;
+                    let result = (|| -> Result<(), String> {
+                        let mut buffer = Vec::new();
+                        while !stop.load(Ordering::Acquire) {
+                            let Some(packet) = device.read(&mut buffer)? else {
+                                break;
+                            };
+                            let Some(header) = parse(&packet.bytes) else {
+                                continue;
+                            };
+                            let interface = packet.address.interface();
+                            let decision = connections.resolve(
+                                header.flow, interface, header.tcp_open, header.tcp_closed,
+                                || owners.decide(header.flow, interface),
+                            )?;
+                            dispatch(decision, (packet, header), &sender, |(mut packet, _)| {
+                                device.inject(&mut packet)
+                            })?;
                         }
+                        Ok(())
+                    })();
+                    if let Err(error) = &result {
+                        record_failure(&fault, error);
                     }
-                    Ok(())
+                    result
                 })
                 .map_err(|error| format!("Start WinDivert capture. {error}"))?
         };
@@ -105,7 +132,7 @@ impl Steering {
                         let mut nat = Nat::new(address);
                         while !stop.load(Ordering::Acquire) {
                             for _ in 0..64 {
-                                let mut packet = match receiver.try_recv() {
+                                let (mut packet, header) = match receiver.try_recv() {
                                     Ok(packet) => packet,
                                     Err(TryRecvError::Empty) => break,
                                     Err(TryRecvError::Disconnected)
@@ -117,24 +144,14 @@ impl Steering {
                                         return Err("WinDivert packet capture stopped.".into());
                                     }
                                 };
-                                let Some(header) = parse(&packet.bytes) else {
-                                    continue;
-                                };
-                                match owners.decide(header.flow, packet.address.interface())? {
-                                    Decision::Direct => device.inject(&mut packet)?,
-                                    Decision::Tunnel => {
-                                        if let Some(active) = &mut tunnel
-                                            && nat.outbound(&mut packet, header, Instant::now())
-                                        {
-                                            device
-                                                .checksum(&mut packet.bytes, &mut packet.address)?;
-                                            if let Err(error) = active.send(&packet.bytes) {
-                                                record_failure(&fault, &error);
-                                                tunnel = None;
-                                            }
-                                        }
+                                if let Some(active) = &mut tunnel
+                                    && nat.outbound(&mut packet, header, Instant::now())
+                                {
+                                    device.checksum(&mut packet.bytes, &mut packet.address)?;
+                                    if let Err(error) = active.send(&packet.bytes) {
+                                        record_failure(&fault, &error);
+                                        tunnel = None;
                                     }
-                                    Decision::Unknown => {}
                                 }
                             }
                             if let Some(active) = &mut tunnel {
@@ -171,7 +188,9 @@ impl Steering {
 
     pub(crate) fn failure(&self) -> Option<String> {
         self.fault.lock().expect("fault lock").clone().or_else(|| {
-            if self.worker.as_ref().is_some_and(JoinHandle::is_finished) {
+            if self.reader.as_ref().is_some_and(JoinHandle::is_finished) {
+                Some("The Windows packet capture stopped unexpectedly.".into())
+            } else if self.worker.as_ref().is_some_and(JoinHandle::is_finished) {
                 Some("The Windows routing worker stopped unexpectedly.".into())
             } else {
                 None
@@ -230,6 +249,26 @@ mod tests {
         profile::{Mode, ProcessName},
     };
     use std::{fs, net::UdpSocket, process::Command};
+
+    #[test]
+    fn direct_traffic_continues_when_tunnel_queue_is_full() {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let mut direct = Vec::new();
+        for (decision, id) in [
+            (Decision::Tunnel, 1),
+            (Decision::Tunnel, 2),
+            (Decision::Unknown, 3),
+            (Decision::Direct, 4),
+        ] {
+            dispatch(decision, id, &tx, |packet| {
+                direct.push(packet);
+                Ok(())
+            })
+            .unwrap();
+        }
+        assert_eq!(direct, [4]);
+        assert_eq!(rx.try_iter().collect::<Vec<_>>(), [1]);
+    }
 
     #[test]
     #[ignore = "child of the isolated WinDivert integration test"]
