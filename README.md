@@ -9,14 +9,38 @@ Windows 10 Home and Windows 11 x64 are the compatibility targets. See the
 [verification record](stages/03_verify/output/verification.md) for what has
 actually been tested. Do not rely on this preview for privacy protection.
 
+## Portable edition
+
+Extract the entire portable ZIP to a writable folder you trust. Exit any
+running copy of GateSplit, then run `gatesplit.exe` as administrator. The ZIP
+includes the signed WinDivert driver and DLL. No installer is required.
+
+With `portable.txt` beside the executable, GateSplit stores settings, saved
+relays and the last tunnel error in `Data\` beside it. A fresh portable copy
+starts with default settings. Without the marker, the data folder remains
+`%LOCALAPPDATA%\GateSplit\`. Changing modes leaves both folders intact.
+
+- To move or upgrade, choose **Exit**, then move the whole folder or copy
+  `Data\` into a fresh extraction. Profiles saved in `Data\` follow the move.
+  Files selected elsewhere keep their original paths. Copy them into
+  `Data\` and select them there if you want them to travel with the app.
+- Share the original ZIP. Your configured folder can contain private profiles.
+- To remove the app, choose **Exit** and delete the folder after backing up
+  anything you want to keep. Closing the window hides the app in the tray.
+  Disconnecting stops interception and leaves the driver loaded.
+- On normal exit, GateSplit requests a stop only for a driver it started
+  from its own folder and only when it detects no other active handles.
+  A shared or previously loaded driver, a failed check, or a forced exit
+  can leave `WinDivert64.sys` locked. Close other WinDivert apps and restart
+  Windows if needed, then delete the folder before opening GateSplit again.
+
 ## Run
 
-1. Put `WinDivert.dll` and the signed `WinDivert64.sys` from the official
+1. For a source build, put `WinDivert.dll` and the signed `WinDivert64.sys` from the official
    [WinDivert 2.2.2 x64 distribution](https://github.com/basil00/WinDivert/releases/tag/v2.2.2)
    beside `gatesplit.exe`. Keep WinDivert's license with those files. Driver
    activation requires administrator access.
-2. The **Relay source** dropdown lists the `.ovpn` files in
-   `%LOCALAPPDATA%\GateSplit\`. Use **Choose file** for a profile stored
+2. The **Relay source** dropdown lists the `.ovpn` files in the data folder. Use **Choose file** for a profile stored
    elsewhere. **Browse relays** fetches the online list on first open.
    Filter by **Country**, then choose **Save profile** to export the relay
    or **Connect relay** to export and connect. Either action selects the
@@ -43,8 +67,7 @@ actually been tested. Do not rely on this preview for privacy protection.
    Use **Disconnect** to stop packet interception and close the relay session.
 
 If a tunnel stops after connecting, GateSplit shows the reason in the status
-area and saves the most recent error to
-`%LOCALAPPDATA%\GateSplit\last-tunnel-error.txt`. Select **Disconnect** to
+area and saves `last-tunnel-error.txt` in the data folder. Select **Disconnect** to
 clear routing rules for the stopped session.
 
 The main window’s **X** hides GateSplit to the Windows notification area.
@@ -73,6 +96,9 @@ cargo build --release --locked
 cargo test --locked
 cargo clippy --locked --all-targets -- -D warnings
 ```
+
+For a portable build, copy [portable.txt](assets/portable.txt) beside the release
+executable and the WinDivert files. Package a clean folder without user data.
 
 See the [verification record](stages/03_verify/output/verification.md) for
 live and elevated checks and the [contributor guide](AGENTS.md) for development tasks.

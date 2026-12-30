@@ -9,6 +9,8 @@ mod directory;
 #[cfg(windows)]
 mod divert;
 #[cfg(windows)]
+mod driver;
+#[cfg(windows)]
 mod latency;
 #[cfg(any(windows, test))]
 mod legacy;
@@ -25,6 +27,8 @@ mod routing;
 #[cfg(windows)]
 mod steering;
 #[cfg(windows)]
+mod storage;
+#[cfg(windows)]
 mod ui;
 #[cfg(windows)]
 mod vpn;
@@ -33,7 +37,9 @@ mod wire;
 
 #[cfg(windows)]
 fn main() {
-    if let Err(error) = ui::run() {
+    let result = ui::run();
+    driver::cleanup();
+    if let Err(error) = result {
         ui::show_error(&error);
     }
 }

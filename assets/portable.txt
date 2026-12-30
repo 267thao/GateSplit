@@ -1,0 +1,6 @@
+GateSplit portable mode
+Keep this file beside gatesplit.exe to store settings, saved relays and the
+last tunnel error in the Data folder. Move the whole folder after using Exit.
+Keep Data private. Share the original ZIP instead of your configured folder.
+Remove this marker while GateSplit is closed to use the standard LocalAppData
+location on the next launch. Changing modes does not copy or delete settings.

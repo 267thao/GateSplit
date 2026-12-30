@@ -198,11 +198,27 @@ impl Device {
     fn open_layer(filter: &str, layer: i32, flags: u64) -> Result<Arc<Self>, String> {
         let api = Api::load()?;
         let filter = CString::new(filter).map_err(|error| error.to_string())?;
+        let absent = layer == 0 && crate::driver::absent();
         let handle = unsafe { (api.open)(filter.as_ptr(), layer, 0, flags) };
         if handle.is_invalid() {
             return Err(last_error("Start the signed WinDivert packet driver"));
         }
+        if absent {
+            crate::driver::remember_start();
+        }
         Ok(Arc::new(Self { api, handle }))
+    }
+
+    // Snapshot existing handles using the same shutdown sequence as windivertctl.
+    // NO_INSTALL ensures an exit check cannot load the driver.
+    pub(crate) fn idle() -> bool {
+        let Ok(snapshot) = Self::open_layer("true", 4, 1 | 4 | 0x10) else {
+            return false;
+        };
+        if !unsafe { (snapshot.api.shutdown)(snapshot.handle, 3) }.as_bool() {
+            return false;
+        }
+        matches!(snapshot.read(&mut Vec::new()), Ok(None))
     }
 
     pub(crate) fn read(&self, buffer: &mut Vec<u8>) -> Result<Option<Packet>, String> {

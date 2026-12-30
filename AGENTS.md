@@ -18,3 +18,5 @@ WinDivert and an in-process OpenVPN client. Wintun and WFP are test-only.
 - Update the [project map](PROJECT_MAP.md) when architecture, component boundaries,
   or data flow change. Review it before every GitHub push and correct any drift.
 - Before publishing a release, read the [routing verdict](stages/03_verify/output/check.md).
+  Build portable ZIPs from a clean folder with [portable.txt](assets/portable.txt).
+  Exclude user settings, error logs and relay profiles.

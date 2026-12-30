@@ -4,6 +4,21 @@ status: windivert-windows-11-live-egress-passed-windows-10-home-unverified
 
 # Windows verification
 
+## Portable driver and storage checks on 2026-12-31
+
+On Windows 11 Pro build 26200, the x64 release connected to a saved relay.
+Hiding the window and disconnecting left WinDivert running. Full Exit while
+connected and Exit after Disconnect both removed the newly started service
+and allowed deletion of the test driver file. With a pre-existing service
+or a separate process holding a WinDivert socket handle, Exit left the
+driver running. The harness stopped the idle test driver between cases.
+
+A clean launch created Data/settings.txt. After moving the folder, the
+selected local relay reconnected, the original LocalAppData settings were
+unchanged and the entire test folder could be deleted after Exit.
+The default suite passed 25 tests with 18 ignored. Clippy passed with warnings
+denied. Windows 10 Home remains unverified.
+
 ## DNS and full-page checks on 2026-12-31
 
 - The earlier elevated test environment had SeDebugPrivilege enabled. With it

@@ -761,14 +761,13 @@ impl State {
     }
 
     fn load(&mut self) {
-        self.storage = std::env::var_os("LOCALAPPDATA")
-            .map(|base| PathBuf::from(base).join("GateSplit").join("settings.txt"));
+        self.storage = crate::storage::settings_path();
         let saved = self
             .storage
             .as_ref()
             .and_then(|path| fs::read_to_string(path).ok());
         let (settings, profiles) = ProcessProfiles::read(saved.as_deref());
-        self.local_profile_path = settings.profile_path;
+        self.local_profile_path = crate::storage::restore(&settings.profile_path, self.storage.as_deref());
         unsafe {
             SendMessageW(
                 self.mode,
@@ -790,7 +789,7 @@ impl State {
     fn open_relay_folder(&self) -> Result<(), String> {
         let folder = self
             .relay_folder()
-            .ok_or("Windows did not provide a LocalAppData folder.")?;
+            .ok_or("GateSplit could not locate its data folder.")?;
         fs::create_dir_all(&folder).map_err(|error| format!("Create the relay folder. {error}"))?;
         let mut windows_dir = [0u16; MAX_PATH as usize];
         let length = unsafe { GetSystemWindowsDirectoryW(Some(&mut windows_dir)) } as usize;
@@ -908,7 +907,7 @@ impl State {
             .ok_or("Choose a VPN Gate relay.")?;
         let folder = self
             .relay_folder()
-            .ok_or("Windows did not provide a LocalAppData folder.")?;
+            .ok_or("GateSplit could not locate its data folder.")?;
         let (sender, work) = mpsc::channel();
         thread::spawn(move || {
             let _ = sender.send(directory::load(&selected).and_then(|profile| {
@@ -948,11 +947,13 @@ impl State {
         let path = self
             .storage
             .as_ref()
-            .ok_or("Windows did not provide a LocalAppData folder.")?;
+            .ok_or("GateSplit could not locate its data folder.")?;
         fs::create_dir_all(path.parent().expect("settings folder"))
             .map_err(|error| format!("Create the settings folder. {error}"))?;
         let temporary = path.with_extension("tmp");
-        fs::write(&temporary, self.process_profiles.encode(&self.settings()))
+        let mut settings = self.settings();
+        settings.profile_path = crate::storage::persist(&settings.profile_path, path);
+        fs::write(&temporary, self.process_profiles.encode(&settings))
             .and_then(|()| fs::rename(temporary, path))
             .map_err(|error| format!("Save GateSplit settings. {error}"))
     }
@@ -1675,7 +1676,7 @@ impl State {
                 if let Some(relay) = &self.active_relay {
                     let folder = self
                         .relay_folder()
-                        .ok_or("Windows did not provide a LocalAppData folder.")?;
+                        .ok_or("GateSplit could not locate its data folder.")?;
                     let path = relay.save_to(&folder)?;
                     self.select_relay_file(path)?;
                     self.active_source = Some(RelaySource::SavedLocal);
