@@ -1,9 +1,5 @@
 # GateSplit project map
 
-This diagram shows the current implementation boundaries and the main path of
-VPN traffic through the application. Update it when architecture or data flow
-changes, and review it before each GitHub push.
-
 ```mermaid
 flowchart LR
     User[User]
@@ -63,8 +59,7 @@ flowchart LR
 
 ## Key functions
 
-Start here when changing profile settings or the relay browser. This is a
-short entry-point guide, not a full API reference.
+Start here when changing profile settings or the relay browser.
 
 | Function | When to look here | Behavior to preserve |
 | --- | --- | --- |
@@ -74,7 +69,7 @@ short entry-point guide, not a full API reference.
 | [`State::save`](src/ui.rs#L947) | Look here when changing where or how the desktop UI persists settings. | Creates the settings folder if needed, writes the updated text to a temporary file, then renames it to the settings path. File errors go back to the caller. |
 | [`State::draw_relays`](src/ui.rs#L1185) | A relay refresh or country-filter change redraws the browser. | Rebuilds the visible rows from the in-memory list and keeps the requested relay selected if it is still visible. It updates the UI and its row-to-relay mapping without fetching data. |
 
-Existing checks: [`seeds_defaults_and_preserves_previous_rules`](src/profile.rs#L238)
+Existing checks: [`seeds_defaults_and_preserves_previous_rules`](src/profile.rs#L239)
 covers defaults, legacy settings, duplicate names, and a save-format round trip.
 The opt-in Windows check
 [`filters_and_refreshes_the_live_relay_list`](src/ui.rs#L2100) exercises

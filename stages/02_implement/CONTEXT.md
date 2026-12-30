@@ -1,22 +1,7 @@
-# 02 Implement the feature
+# Implement a change
 
-## Inputs
-
-- Working scope in `../01_define/output/scope.md`.
-- Reference in `../../_shared/windows-vpn.md`.
-
-## Process
-
-1. Follow the [implementation map](output/implementation.md) to the runtime entry points.
-2. Check setup, error recovery, and disconnect through Wintun and Windows Filtering Platform.
-
-## Outputs
-
-- [Implementation map](output/implementation.md)
-- [Rust application](../../src/)
-
-## Check
-
-A maintainer runs `cargo test --locked` and checks that each implemented scope item has a linked code entry point.
-
-
+1. Check the [scope](../01_define/output/scope.md) and [Windows routing reference](../../_shared/windows-vpn.md).
+2. Use the [implementation map](output/implementation.md) to find the relevant Rust modules.
+3. For routing changes, check WinDivert startup, packet handling, failure recovery,
+   and disconnect. Preserve direct traffic when the VPN stalls.
+4. Follow the [verification steps](../03_verify/CONTEXT.md).

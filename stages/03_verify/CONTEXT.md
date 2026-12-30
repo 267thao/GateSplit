@@ -1,20 +1,15 @@
-# 03 Verify the application
+# Verify Windows routing
 
-## Inputs
-
-- Working implementation map in `../02_implement/output/implementation.md`.
-- Reference in `../../_shared/windows-vpn.md`.
-
-## Process
-
-1. Run the build, lint, parser and Windows profile checks in the [README](../../README.md).
-2. Use the [verification procedure](output/verification.md) for traffic behavior.
-3. Record observed outcomes and pending checks in the verification file.
-
-## Outputs
-
-- [Verification procedure and status](output/verification.md)
-
-## Check
-
-A maintainer compares observed egress and application connectivity against the expected behavior in the verification procedure.
+1. Run the [build and checks](../../README.md#build-and-verify).
+2. Follow the [WinDivert procedure](output/verification.md#windivert-production-backend)
+   on an isolated host. Check both allowlist and bypass modes against a direct
+   public IPv4 baseline.
+3. Launch the release executable with administrator access and
+   `SeDebugPrivilege` disabled. Test uncached DNS lookups. An enabled debug
+   privilege can hide failures when checking the Windows DNS service.
+4. Load full pages in both a listed and an unlisted browser. Check existing
+   and new connections, verify the expected public IP for each, then confirm
+   direct connectivity after disconnect.
+5. Update the [verification record](output/verification.md) with the tested
+   Windows version, observed results, and skipped checks. Update the
+   [routing verdict](output/check.md) if release readiness changes.

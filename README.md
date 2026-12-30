@@ -75,8 +75,8 @@ cargo clippy --locked --all-targets -- -D warnings
 ```
 
 See the [verification record](stages/03_verify/output/verification.md) for
-live and elevated checks. The [ICM workspace](AGENTS.md) routes development
-tasks. GateSplit source uses the [MIT License](LICENSE).
+live and elevated checks and the [contributor guide](AGENTS.md) for development tasks.
+GateSplit source uses the [MIT License](LICENSE).
 
 The x64 preview bundles WinDivert 2.2.2 under LGPLv3. Its upstream notices
 and license are in `WinDivert-README.txt` and `WinDivert-LICENSE.txt`; the
