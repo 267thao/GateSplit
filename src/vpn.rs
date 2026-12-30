@@ -83,7 +83,6 @@ fn verify_policy(
     let _probe = routing::probe_policy(api, luid, process, destination)?;
     let timeout = Duration::from_secs(2);
     thread::scope(|scope| {
-
         let socket = thread::Builder::new()
             .spawn_scoped(scope, move || {
                 TcpStream::connect_timeout(&destination.into(), timeout)
@@ -247,6 +246,34 @@ mod tests {
             Path::new(&curl),
             |executable| http_egress(executable, &["--http3-only", "--ca-native"]),
             connect_file,
+        );
+    }
+
+    #[test]
+    #[ignore = "requires elevated WinDivert and a live relay profile"]
+    fn verifies_scoped_https_egress() {
+        verify_live_egress(
+            &system_program("curl.exe"),
+            |executable| {
+                static PORT: std::sync::atomic::AtomicU16 =
+                    std::sync::atomic::AtomicU16::new(43500);
+                let port = PORT.fetch_add(1, Ordering::Relaxed);
+                http_egress(executable, &["--local-port", &port.to_string()])
+            },
+            |profile, path| {
+                let relay = crate::directory::RelayProfile::read(path)?.parse()?;
+                let transport = relay.transport;
+                let (tunnel, lease) = Tunnel::connect(relay)?;
+                let peer = tunnel.peer()?;
+                let scope =
+                    "tcp and tcp.SrcPort >= 43500 and tcp.SrcPort <= 43507 and tcp.DstPort == 443";
+                Ok(Session {
+                    steering: Steering::start_scoped(profile, tunnel, lease.address, scope)?,
+                    transport,
+                    peer,
+                    udp_ping: None,
+                })
+            },
         );
     }
 

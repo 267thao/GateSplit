@@ -17,11 +17,13 @@ use crate::{
     wire::Tunnel,
 };
 
+type Reader = (Arc<Device>, JoinHandle<Result<(), String>>);
+
 pub(crate) struct Steering {
     device: Arc<Device>,
     stop: Arc<AtomicBool>,
     fault: Arc<Mutex<Option<String>>>,
-    reader: Option<JoinHandle<Result<(), String>>>,
+    readers: Vec<Reader>,
     worker: Option<JoinHandle<Result<(), String>>>,
 }
 
@@ -42,22 +44,29 @@ fn dispatch<T>(
     }
 }
 
+// Keep draining WinDivert after a packet failure. An abandoned open handle
+// would otherwise block every subsequent direct connection on this protocol.
+fn forward_packet<T>(
+    decision: Result<Decision, String>,
+    packet: T,
+    tunnel: &mpsc::SyncSender<T>,
+    fault: &Mutex<Option<String>>,
+    direct: impl FnOnce(T) -> Result<(), String>,
+) {
+    if let Err(error) = decision.and_then(|route| dispatch(route, packet, tunnel, direct)) {
+        record_failure(fault, &error);
+    }
+}
+
 impl Steering {
     pub(crate) fn start(
         profile: Profile,
         tunnel: Tunnel,
         address: Ipv4Addr,
     ) -> Result<Self, String> {
-        let owners = Owners::new(profile)?;
-        Self::start_on(
-            Device::open(tunnel.relay_endpoints()?)?,
-            owners,
-            tunnel,
-            address,
-        )
+        Self::start_scoped(profile, tunnel, address, "true")
     }
 
-    #[cfg(test)]
     pub(crate) fn start_scoped(
         profile: Profile,
         tunnel: Tunnel,
@@ -65,61 +74,76 @@ impl Steering {
         scope: &str,
     ) -> Result<Self, String> {
         let filter = Device::routing_filter(tunnel.relay_endpoints()?);
-        let device = Device::open_filter(&format!("({filter}) and ({scope})"))?;
-        Self::start_on(device, Owners::new(profile)?, tunnel, address)
-    }
-
-    fn start_on(
-        device: Arc<Device>,
-        mut owners: Owners,
-        tunnel: Tunnel,
-        address: Ipv4Addr,
-    ) -> Result<Self, String> {
+        let filter = format!("({filter}) and ({scope})");
+        let tcp = Device::open_filter(&format!("({filter}) and tcp"))?;
+        let udp = Device::open_filter(&format!("({filter}) and !tcp"))?;
         let stop = Arc::new(AtomicBool::new(false));
         let fault = Arc::new(Mutex::new(None));
         let (sender, receiver) = mpsc::sync_channel(256);
-        let mut connections = crate::connections::Connections::new();
-        let reader = {
-            let device = Arc::clone(&device);
-            let stop = Arc::clone(&stop);
-            let fault = Arc::clone(&fault);
-            thread::Builder::new()
-                .name("gatesplit-capture".into())
-                .spawn(move || {
-                    let result = (|| -> Result<(), String> {
-                        let mut buffer = Vec::new();
-                        while !stop.load(Ordering::Acquire) {
-                            let Some(packet) = device.read(&mut buffer)? else {
-                                break;
-                            };
-                            let Some(header) = parse(&packet.bytes) else {
-                                continue;
-                            };
-                            let interface = packet.address.interface();
-                            let decision = connections.resolve(
-                                header.flow, interface, header.tcp_open, header.tcp_closed,
-                                || owners.decide(header.flow, interface),
-                            )?;
-                            dispatch(decision, (packet, header), &sender, |(mut packet, _)| {
-                                device.inject(&mut packet)
-                            })?;
-                        }
-                        Ok(())
-                    })();
-                    if let Err(error) = &result {
-                        record_failure(&fault, error);
-                    }
-                    result
-                })
-                .map_err(|error| format!("Start WinDivert capture. {error}"))?
-        };
         let mut steering = Self {
-            device,
-            stop,
-            fault,
-            reader: Some(reader),
+            device: tcp.clone(),
+            stop: stop.clone(),
+            fault: fault.clone(),
+            readers: Vec::new(),
             worker: None,
         };
+        // UDP owner table scans must not stall TCP capture or reinjection.
+        for (name, device, mut connections) in [
+            (
+                "tcp",
+                tcp,
+                crate::connections::Connections::new(crate::packet::Protocol::Tcp),
+            ),
+            (
+                "udp",
+                udp,
+                crate::connections::Connections::new(crate::packet::Protocol::Udp),
+            ),
+        ] {
+            let mut owners = Owners::new(profile.clone())?;
+            let capture = device.clone();
+            let sender = sender.clone();
+            let stop = Arc::clone(&stop);
+            let fault = Arc::clone(&fault);
+            let reader = thread::Builder::new()
+                .name(format!("gatesplit-{name}"))
+                .spawn(move || {
+                    let mut buffer = Vec::new();
+                    while !stop.load(Ordering::Acquire) {
+                        let packet = match device.read(&mut buffer) {
+                            Ok(Some(packet)) => packet,
+                            Ok(None) => break,
+                            Err(error) => {
+                                record_failure(&fault, &error);
+                                thread::sleep(Duration::from_millis(10));
+                                continue;
+                            }
+                        };
+                        let Some(header) = parse(&packet.bytes) else {
+                            continue;
+                        };
+                        let interface = packet.address.interface();
+                        let decision = connections.resolve(
+                            header.flow,
+                            interface,
+                            header.tcp_open,
+                            header.tcp_closed,
+                            || owners.decide(header.flow, interface),
+                        );
+                        forward_packet(
+                            decision,
+                            (packet, header),
+                            &sender,
+                            &fault,
+                            |(mut packet, _)| device.inject(&mut packet),
+                        );
+                    }
+                    Ok(())
+                })
+                .map_err(|error| format!("Start WinDivert capture. {error}"))?;
+            steering.readers.push((capture, reader));
+        }
+        drop(sender);
         let device = Arc::clone(&steering.device);
         let stop = Arc::clone(&steering.stop);
         let fault = Arc::clone(&steering.fault);
@@ -144,6 +168,10 @@ impl Steering {
                                         return Err("WinDivert packet capture stopped.".into());
                                     }
                                 };
+                                if let Some(mut reset) = nat.stale_reset(&packet, header) {
+                                    device.inject(&mut reset)?;
+                                    continue;
+                                }
                                 if let Some(active) = &mut tunnel
                                     && nat.outbound(&mut packet, header, Instant::now())
                                 {
@@ -164,8 +192,6 @@ impl Steering {
                                     }
                                     Ok(None) => {}
                                     Err(error) => {
-
-
                                         record_failure(&fault, &error);
                                         tunnel = None;
                                     }
@@ -188,7 +214,7 @@ impl Steering {
 
     pub(crate) fn failure(&self) -> Option<String> {
         self.fault.lock().expect("fault lock").clone().or_else(|| {
-            if self.reader.as_ref().is_some_and(JoinHandle::is_finished) {
+            if self.readers.iter().any(|(_, reader)| reader.is_finished()) {
                 Some("The Windows packet capture stopped unexpectedly.".into())
             } else if self.worker.as_ref().is_some_and(JoinHandle::is_finished) {
                 Some("The Windows routing worker stopped unexpectedly.".into())
@@ -206,9 +232,15 @@ impl Steering {
         if self.stop.swap(true, Ordering::AcqRel) {
             return Ok(());
         }
-        let shutdown = self.device.stop_receiving();
+        let mut shutdown = Ok(());
+        for (device, _) in &self.readers {
+            shutdown = shutdown.and(device.stop_receiving());
+        }
         let worker = join(self.worker.take(), "routing worker");
-        let reader = join(self.reader.take(), "packet capture");
+        let mut reader = Ok(());
+        for (_, handle) in self.readers.drain(..) {
+            reader = reader.and(join(Some(handle), "packet capture"));
+        }
         reader.and(worker).and(shutdown).and(
             self.fault
                 .lock()
@@ -249,6 +281,31 @@ mod tests {
         profile::{Mode, ProcessName},
     };
     use std::{fs, net::UdpSocket, process::Command};
+
+    #[test]
+    fn failed_packets_and_closed_tunnel_do_not_stop_direct_traffic() {
+        let (tx, rx) = mpsc::sync_channel(1);
+        drop(rx);
+        let fault = Mutex::new(None);
+        let mut direct = Vec::new();
+        for (route, id) in [
+            (Ok(Decision::Direct), 1),
+            (Err("lookup failed".into()), 2),
+            (Ok(Decision::Tunnel), 3),
+            (Ok(Decision::Unknown), 4),
+            (Ok(Decision::Direct), 5),
+        ] {
+            forward_packet(route, id, &tx, &fault, |packet| {
+                if packet == 1 {
+                    return Err("send failed".into());
+                }
+                direct.push(packet);
+                Ok(())
+            });
+        }
+        assert_eq!(direct, [5]);
+        assert_eq!(fault.into_inner().unwrap().as_deref(), Some("send failed"));
+    }
 
     #[test]
     fn direct_traffic_continues_when_tunnel_queue_is_full() {

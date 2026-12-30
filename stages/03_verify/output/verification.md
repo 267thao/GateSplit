@@ -4,6 +4,37 @@ status: windivert-windows-11-live-egress-passed-windows-10-home-unverified
 
 # Windows verification
 
+## DNS and full-page checks on 2026-12-31
+
+- The earlier elevated test environment had SeDebugPrivilege enabled. With it
+  disabled, opening Dnscache with SYNCHRONIZE returned access denied. Limited
+  query access and token reads succeeded. With the old executable connected,
+  Windows failed to resolve www.w3.org, www.freebsd.org and www.cern.ch.
+- With the same privilege disabled and the same saved TCP relay, all three
+  names resolved after the process lookup fix in 22 to 532 ms. No DNS server
+  setting or driver changed.
+- With Chrome listed and Firefox unlisted, Firefox retained its baseline
+  public IPv4 address. Firefox completed navigation to W3C, Python, Wikipedia
+  and GitHub in 0.34 to 1.1 seconds. Fresh Chrome processes returned page DOMs
+  for the same sites in 7.2 to 17.1 seconds including startup. All tests were
+  on this PC. The second PC remains unverified.
+- 24 default tests passed, 18 were ignored, and Clippy passed with warnings
+  denied. The new test checks user identity and liveness without wait access.
+
+## Browser routing check on 2026-12-29
+
+- Ran the local release executable with a saved TCP relay and Chrome on
+  the allowlist. Firefox used the existing session and Chrome used a fresh
+  headless profile. Each browser completed four rounds of five HTTPS fetches.
+  Firefox kept the baseline public IPv4 address in every round. Chrome
+  returned a different public address in every round.
+- Firefox requests took 3 to 345 ms. Chrome requests took 129 to 4439 ms.
+  These checks measured fetch completion, not page rendering. The original
+  indefinite loading was not consistently reproducible before the patch.
+- The default suite passed 23 tests and skipped 18. Clippy passed with
+  warnings denied. Regression tests cover missing initial TCP ownership and
+  continued direct forwarding after packet errors or tunnel worker exit.
+
 ## VPN Gate relay directory
 
 - The parser tests passed for directory metadata, an oversized or truncated

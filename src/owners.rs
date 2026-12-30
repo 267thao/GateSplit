@@ -9,14 +9,14 @@ use std::{
 
 use windows::{
     Win32::{
-        Foundation::{CloseHandle, ERROR_INSUFFICIENT_BUFFER, HANDLE, WAIT_TIMEOUT},
+        Foundation::{CloseHandle, ERROR_INSUFFICIENT_BUFFER, HANDLE, STILL_ACTIVE, WAIT_TIMEOUT},
         NetworkManagement::IpHelper::*,
         Networking::WinSock::{AF_INET, AF_INET6},
         Security::{EqualSid, GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser},
         System::Threading::{
-            GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32,
-            PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW,
-            WaitForSingleObject,
+            GetCurrentProcess, GetExitCodeProcess, OpenProcess, OpenProcessToken,
+            PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+            QueryFullProcessImageNameW, WaitForSingleObject,
         },
     },
     core::PWSTR,
@@ -77,16 +77,9 @@ impl Owners {
             return Ok(*decision);
         }
         self.processes.remove(&pid);
-        let Ok(handle) = (unsafe {
-            OpenProcess(
-                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
-                false,
-                pid,
-            )
-        }) else {
+        let Some((handle, can_wait)) = Handle::open_owner(pid) else {
             return Ok(Decision::Unknown);
         };
-        let handle = Handle(handle);
         let Ok(user) = User::query(handle.0) else {
             return Ok(Decision::Unknown);
         };
@@ -98,7 +91,7 @@ impl Owners {
         } else {
             false
         };
-        if !handle.running() {
+        if !handle.active(can_wait) {
             return Ok(Decision::Unknown);
         }
         let decision = if tunnel {
@@ -106,7 +99,9 @@ impl Owners {
         } else {
             Decision::Direct
         };
-        self.processes.insert(pid, (handle, decision));
+        if can_wait {
+            self.processes.insert(pid, (handle, decision));
+        }
         Ok(decision)
     }
 
@@ -218,7 +213,6 @@ fn table<T: Copy>(
                     return Err("Windows returned an invalid socket table.".into());
                 }
 
-
                 return Ok(unsafe {
                     std::slice::from_raw_parts(storage.as_ptr().add(1).cast(), count)
                 });
@@ -238,10 +232,30 @@ fn table<T: Copy>(
 
 struct Handle(HANDLE);
 
-
 unsafe impl Send for Handle {}
 
 impl Handle {
+    fn open_owner(pid: u32) -> Option<(Self, bool)> {
+        // Windows can deny SYNCHRONIZE on service processes such as Dnscache
+        // even when it allows querying the image and user. Never cache a PID
+        // without a waitable handle to detect exit and reuse.
+        let query = PROCESS_QUERY_LIMITED_INFORMATION;
+        if let Ok(handle) = unsafe { OpenProcess(query | PROCESS_SYNCHRONIZE, false, pid) } {
+            return Some((Self(handle), true));
+        }
+        unsafe { OpenProcess(query, false, pid) }
+            .ok()
+            .map(|h| (Self(h), false))
+    }
+
+    fn active(&self, can_wait: bool) -> bool {
+        if can_wait {
+            return self.running();
+        }
+        let mut code = 0;
+        unsafe { GetExitCodeProcess(self.0, &mut code) }.is_ok() && code == STILL_ACTIVE.0 as u32
+    }
+
     fn running(&self) -> bool {
         unsafe { WaitForSingleObject(self.0, 0) == WAIT_TIMEOUT }
     }
@@ -295,5 +309,23 @@ impl User {
 
     fn sid(&self) -> &TOKEN_USER {
         unsafe { &*self.0.as_ptr().cast::<TOKEN_USER>() }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn limited_query_handle_verifies_owner_without_wait_access() {
+        let h = Handle(unsafe {
+            OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, std::process::id()).unwrap()
+        });
+        assert!(!h.running());
+        assert!(h.active(false));
+        assert!(h.name().is_some());
+        let user = User::query(h.0).unwrap();
+        let current = User::query(unsafe { GetCurrentProcess() }).unwrap();
+        assert!(unsafe { EqualSid(current.sid().User.Sid, user.sid().User.Sid) }.is_ok());
     }
 }

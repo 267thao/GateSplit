@@ -153,10 +153,6 @@ unsafe impl Send for Device {}
 unsafe impl Sync for Device {}
 
 impl Device {
-    pub(crate) fn open(relay: (Transport, SocketAddr, SocketAddr)) -> Result<Arc<Self>, String> {
-        Self::open_filter(&Self::routing_filter(relay))
-    }
-
     pub(crate) fn routing_filter(
         (transport, local, remote): (Transport, SocketAddr, SocketAddr),
     ) -> String {
@@ -175,9 +171,13 @@ impl Device {
         Self::open_layer(filter, 0, 0)
     }
 
-    pub(crate) fn observe(layer: i32) -> Result<Arc<Self>, String> {
+    pub(crate) fn observe(layer: i32, protocol: crate::packet::Protocol) -> Result<Arc<Self>, String> {
         // SNIFF | RECV_ONLY: metadata only, never block socket operations.
-        Self::open_layer("protocol == 6", layer, 1 | 4)
+        let filter = match protocol {
+            crate::packet::Protocol::Tcp => "protocol == 6",
+            crate::packet::Protocol::Udp => "protocol == 17",
+        };
+        Self::open_layer(filter, layer, 1 | 4)
     }
 
     pub(crate) fn next_port(&self) -> Result<Option<u16>, String> {

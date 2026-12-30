@@ -179,6 +179,36 @@ impl Nat {
         });
     }
 
+    // An established direct socket cannot migrate into a new NAT mapping.
+    // Return a reset locally so the application can open a fresh connection.
+    pub(crate) fn stale_reset(&self, packet: &Packet, header: Header) -> Option<Packet> {
+        let flow = header.flow;
+        if flow.protocol != Protocol::Tcp || !flow.local.is_ipv4() || self.ports.contains_key(&flow)
+        {
+            return None;
+        }
+        let tcp = &packet.bytes[header.transport..];
+        if tcp[13] & 0x16 != 0x10 {
+            return None;
+        }
+        let mut bytes = vec![0; 40];
+        bytes[0] = 0x45;
+        bytes[2..4].copy_from_slice(&40u16.to_be_bytes());
+        bytes[8] = 64;
+        bytes[9] = 6;
+        bytes[12..16].copy_from_slice(&packet.bytes[16..20]);
+        bytes[16..20].copy_from_slice(&packet.bytes[12..16]);
+        bytes[20..22].copy_from_slice(&tcp[2..4]);
+        bytes[22..24].copy_from_slice(&tcp[..2]);
+        bytes[24..28].copy_from_slice(&tcp[8..12]);
+        bytes[32] = 0x50;
+        bytes[33] = 4;
+        Some(Packet {
+            bytes,
+            address: packet.address.inbound(),
+        })
+    }
+
     pub(crate) fn outbound(&mut self, packet: &mut Packet, header: Header, now: Instant) -> bool {
         if !header.flow.local.is_ipv4() || packet.bytes.len() > TUNNEL_MTU {
             return false;
@@ -252,6 +282,42 @@ impl Nat {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resets_only_unmapped_established_tcp() {
+        let mut bytes = udp(
+            (Ipv4Addr::LOCALHOST, 42000),
+            (Ipv4Addr::new(192, 0, 2, 1), 443),
+        );
+        bytes.resize(40, 0);
+        bytes[3] = 40;
+        bytes[9] = 6;
+        bytes[32] = 0x50;
+        bytes[33] = 0x10;
+        bytes[28..32].copy_from_slice(&1234u32.to_be_bytes());
+        let mut p = Packet {
+            bytes,
+            address: Address::default(),
+        };
+        let mut nat = Nat::new(Ipv4Addr::LOCALHOST);
+        let h = parse(&p.bytes).unwrap();
+        let reset = nat.stale_reset(&p, h).unwrap();
+        let reply = parse(&reset.bytes).unwrap();
+        assert_eq!(reply.flow.local, h.flow.remote);
+        assert_eq!(reply.flow.remote, h.flow.local);
+        assert_eq!(reset.bytes[33], 4);
+        assert_eq!(&reset.bytes[24..28], &1234u32.to_be_bytes());
+        for flags in [4, 0x14, 2] {
+            p.bytes[33] = flags;
+            assert!(nat.stale_reset(&p, parse(&p.bytes).unwrap()).is_none());
+        }
+        let syn = parse(&p.bytes).unwrap();
+        let mut original = p.bytes.clone();
+        assert!(nat.outbound(&mut p, syn, Instant::now()));
+        original[33] = 0x10;
+        p.bytes = original;
+        assert!(nat.stale_reset(&p, h).is_none());
+    }
 
     fn udp(source: (Ipv4Addr, u16), target: (Ipv4Addr, u16)) -> Vec<u8> {
         let mut bytes = vec![0; 28];

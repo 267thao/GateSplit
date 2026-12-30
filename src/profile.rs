@@ -213,6 +213,7 @@ impl ProcessProfiles {
     }
 }
 
+#[derive(Clone)]
 pub struct Profile {
     pub mode: Mode,
     pub applications: Vec<ProcessName>,
